@@ -1,0 +1,1639 @@
+Claude finished the response
+
+HTML only, make a dino game, fully fleshed out, skins, marketplace, 2.5d (rendered in 3d, but camera angle is slightly tilted from head on, coins, backgrounds, themes, more). Retro look.
+Orchestrating high score display logic with dynamic rendering
+
+Here's DINO DASH: TURBO '86, a single HTML file, no dependencies. What's inside:
+
+The game. Pixel-art T-rex runner with jump, duck, and fast-fall, ramping speed, and four obstacle types (small/tall/double cacti, rocks, and pterodactyls at two heights, low ones must be ducked). The 2.5D look comes from a slightly rotated camera, a perspective floor grid rushing toward you, and every sprite extruded with a dark depth face so cacti and the dino read as voxel-ish 3D blocks.
+
+Economy and marketplace. Coins spawn in lines and arcs, bank on every run, and the shop has four tabs: 8 skins (including glowing Neon Volt, Void Walker, and shimmering 24-Karat), 5 world themes (Desert Dusk, Synthwave, Arctic Night with aurora, Volcano Rim with embers, Mainframe with digital rain), 5 trails, and 3 permanent power-ups (Double Jump, Coin Magnet, Bone Shield). Each item has a live-rendered preview canvas, and progress persists between sessions where supported (it falls back to session-only with an on-screen warning otherwise).
+
+Retro dressing. Arcade cabinet marquee, CRT scanlines, vignette, flicker, chip-synth sound effects (M to mute), screen shake on hit, milestone jingles every 500 points, and theme-tinted obstacles so the Mainframe world goes full green wireframe.
+
+Controls: Space/↑ jump, ↓ duck, P pause, tap the lower screen to duck on mobile. If you want anything expanded, like a mystery crate, daily challenges, or more skins, just say the word.
+Dino dash
+Code · HTML 
+
+add some logic to the generation so nothing is impossible. Brainstorm first, don't make it
+Examined fairness constraints for balanced, playable level generation
+
+Good call, right now the spawner is pure RNG with a shrinking timer, so a few nasty seeds can absolutely produce unwinnable moments. Here's how I'd think about it before touching code.
+
+Where impossibility actually comes from
+
+    Gap too short between obstacles. The real constraint isn't pixels, it's time. The player needs (reaction time + full jump duration) between the moment they land from clearing obstacle A and the moment they must be airborne for obstacle B. Since speed ramps up, a fixed pixel gap that's fine at 340 px/s becomes lethal at 800 px/s. The fix is to compute minimum gap in seconds of travel, then convert to pixels using current speed: minGap = speed * (jumpAirtime + reactionBuffer).
+    Contradictory inputs back to back. A low flyer (must duck) immediately after a tall cactus (must jump) is the classic trap: you're still airborne from the jump when the duck window arrives. Same for the reverse. So the generator needs to know each obstacle's required action (JUMP, DUCK, or EITHER) and enforce a larger gap whenever consecutive obstacles demand different actions, roughly jump airtime plus duck transition time plus reaction slack.
+    Flyer drift desync. Flyers move 60 px/s faster than ground obstacles, so a flyer spawned "safely" behind a cactus can catch up and overlap it mid-screen, creating a stacked wall. Options: spawn flyers only when the trailing gap accounts for their closing speed over the full crossing time, or simpler, cap flyer speed bonus and forbid a flyer from spawning within a window around any ground obstacle's projected path.
+    The double-cactus plus timer edge case. Double cacti are spawned as two entries but the spawn timer doesn't know the pattern is wider, so the next roll can land right on its heels. The generator should treat a pattern as one unit with a total width, and start the gap clock from its trailing edge.
+
+Approaches, from lightweight to fancy
+
+    Validator/retry: keep the current random rolls, but before committing a spawn, simulate "can an idealized player clear this given the previous obstacle, current speed, and required actions?" If not, delay or reroll. Minimal code change, keeps the organic feel.
+    Pattern library: replace raw rolls with hand-authored patterns (single, double, cactus-then-coins, flyer-high, etc.), each tagged with difficulty and required action, then pick patterns whose entry requirements are compatible with the previous pattern's exit state. This is what endless runners like Jetpack Joyride do. More predictable to balance, slightly less chaotic.
+    Token/budget system: the game accrues "difficulty budget" over time; expensive combos (tight gaps, mixed actions) can only spawn when the budget affords them and always followed by a guaranteed breather. Gives you natural pacing waves, tension then relief.
+
+My recommendation: validator plus a couple of pattern rules. Concretely, compute jump airtime from the actual physics constants (about 0.72s with vy 760 and gravity 2100) rather than hardcoding, add a reaction buffer (~0.25s, shrinking slightly at high speed to keep difficulty), enforce action-transition gaps, treat multi-part spawns as one unit, fix the flyer closing-speed check, and also validate coins, so coin arcs never lure you into a jump that lands on a cactus, and never spawn inside an obstacle. Optionally add a "guaranteed rest" every N obstacles so the game breathes.
+
+One design question worth deciding: should double jump ownership loosen the constraints (harder combos become legal once you own it), or should generation always assume a base kit so power-ups stay pure advantage? I'd lean the latter, it keeps the shop items feel-good rather than mandatory.
+
+Want me to implement the validator approach with those tweaks?
+
+just do the gap. Add coins to the logic too, but opposite.
+Architected opposing spawn logic for obstacles and coins with collision filtering
+
+Done. Two additions, both minimal:
+
+Obstacle gap. Every spawn now checks the trailing edge of the rightmost obstacle on screen and pushes itself out to at least speed × (jump airtime + reaction buffer) pixels behind it. Airtime is derived from the actual physics constants (~0.72s), so if you ever tweak gravity or jump strength the gap adapts automatically. The buffer shrinks slightly at high speed so it still gets harder, just never unfair. Double cacti are covered for free since the trailing-edge scan sees both halves, and flyers get extra padding to account for the 60 px/s they gain on the pack ahead of them.
+
+Coins, opposite rule. Instead of being kept apart, coins are kept out: a coin only spawns if it isn't inside any obstacle's zone (with a wider berth around drifting flyers, and an exception for coins clearly above short obstacles, so arcs over rocks still work). And since obstacles can spawn after coins, each obstacle spawn also sweeps away any existing coin that just became blocked. No more coins baiting you into a cactus.
+Dino dash
+Code · HTML 
+
+add difficulty progression, where the obstacles get more concentrated
+Architected difficulty scaling system to progressively tighten obstacle spacing
+
+The user wants obstacles to become more densely packed as the game progresses. I'm looking at how the current system works—speed increases over time, which shrinks the spawn interval and enforces a minimum gap between obstacles. The min-gap creates a hard floor that prevents obstacles from getting too close together, but I need to think through how this interacts with the speed ramp to create the concentration effect the user is asking for.
+
+The key insight is that as difficulty rises, the spacing should tighten toward that fairness floor without ever violating it. So I'm planning to introduce a difficulty factor that grows with distance or score, which can reduce the spawn timer interval and tighten the slack above the minimum gap, making obstacles cluster closer together while respecting the safety boundary. I might also use this factor to increase the frequency of harder patterns like doubles or flyers as the game gets more intense.
+
+The tricky part is calibrating the reaction buffer—it's the fairness margin that keeps the game clearable. I need to shrink it with difficulty but maintain a hard minimum reaction time (around 0.18 seconds) so the gap never becomes unfairly tight. Since jump airtime is fixed at 0.72 seconds, the real constraint is the time needed to land and re-jump after clearing one obstacle before the next arrives.
+
+I'm defining difficulty as a clean ramp from 0 to 1 over the first ~3000 score, then letting it creep slightly higher. With that, I can scale the reaction buffer down from 0.32 seconds at easy difficulty to 0.16 seconds at hard, and also adjust the spawn timer to tighten the obstacle clusters as the game gets harder.
+
+At higher difficulties, I'll shift the pattern probabilities toward more doubles and flyers while reducing lone small cacti with big gaps, and potentially add triple cacti at the extreme end. The key is creating bursts—clusters of 2-3 obstacles spawned close together with fair spacing, followed by a longer breather—so the obstacles feel genuinely concentrated rather than just faster.
+
+I want to keep this focused and minimal: a difficulty function that scales a few knobs (base interval, jitter, spawn rate, pattern mix) rather than overhauling the system. Let me check the current spawn code to see where to make these edits.
+
+Examining the spawn logic... So as difficulty climbs, the minimum gap shrinks, which forces obstacles to pack tighter—that's the compounding effect I want. For the spawn timer, I'll scale both the base interval and the jitter amount with difficulty, lerping the interval down from 1.4 to 0.5 seconds and the jitter from 0.7 to 0.25, while keeping the speed-based adjustment in the mix too.
+
+I should also layer in pattern variety at higher difficulties—more doubles and flyers, then introduce triples when things get really hard. The minGap floor ensures each pair is individually clearable, so concentration challenges come from stringing many minimal-gap jumps together in sequence, which is tough but doable.
+
+Now I'm going to write the difficulty function and refactor the pattern selection logic.
+
+I'm defining a difficulty curve that ramps smoothly from 0 to 1 using exponential decay, reaching about 0.63 at score 1400 and approaching 1 asymptotically without runaway. Then I'm adjusting the minimum gap based on difficulty — reaction time decreases as difficulty increases, making the game progressively tighter.
+
+For spawning, I'm using a timer that counts down each frame and triggers obstacle spawning when it hits zero. The spawn interval itself scales with difficulty, starting at 1.45 seconds on easy and compressing to 0.60 seconds on hard, with random jitter that also tightens as difficulty increases. In the spawn function, I'm rolling a weighted random pattern selection where the thresholds shift based on difficulty to introduce harder obstacle types more frequently at higher scores. Building the pattern picker...
+
+I'm thinking through the obstacle spacing logic — a triple cactus is about 90 pixels wide, and during a 0.72 second jump at speed 500, the player travels roughly 360 pixels horizontally, so triples are easily clearable as a single grouped obstacle. The min-gap logic needs to account for this.
+
+Now I'm refactoring spawnObstacle to use the pattern picker and ensure the rightmost edge calculation includes all parts of multi-part obstacles so the next spawn respects the full clump width. I'll also preserve the flyer closing-speed padding.
+
+Rewriting spawnObstacle... Finishing the rock obstacle case, then handling flyers with edge detection to prevent clustering, randomizing their height, and filtering out any coins that would be blocked by obstacles. I'm checking that the difficulty scaling is fair even when triple cacti appear near the boundary.
+
+The speed term got replaced with difficulty since score already accounts for speed ramping. I'm keeping the UI minimal—the existing speed pips already communicate progression, so I'll skip adding a separate difficulty indicator and just make the spawning logic changes.
+
+Updating spawning... Continuing the obstacle spawning logic... Now I'm updating the spawn timer logic to scale difficulty based on the current speed, making obstacles appear more frequently as the game gets faster.
+Done
+
+Now the spawn timer, so obstacles arrive more frequently and more consistently as difficulty climbs:
+Edited a file, ran a command, read a file
+
+Added. Progression is driven by a single difficulty() value that ramps smoothly from 0 toward 1 as your score climbs (about halfway by score 950, ~85% by 2800, never quite maxing), and it feeds three knobs:
+
+Tighter spacing. The reaction buffer inside the min-gap shrinks from 0.30s down to 0.16s as difficulty rises, so obstacles pack closer together. The jump-airtime part of the gap stays fixed, which is what guarantees every pair remains clearable no matter how concentrated things get, the fairness floor you added still holds.
+
+Faster arrivals. The spawn interval drops from ~1.45s to ~0.60s, and its random jitter narrows too, so late-game spacing isn't just shorter but steadier, fewer lulls between obstacles.
+
+Denser patterns. The pattern mix shifts over time: lone small cacti and rocks become less common while doubles and flyers grow, and triple-cactus clumps only start appearing past the mid-game, then scale up. Because those clumps are adjacent, they still clear in a single jump, they just read as concentrated walls.
+
+Net effect is a run that starts breezy and steadily crowds in on you, without ever crossing into unwinnable, since the gap logic caps the concentration.
+Dino dash
+Code · HTML 
+Want to be notified when Claude responds?
+
+
+Claude is AI and can make mistakes. Please double-check responses.
+Dino dash · HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>DINO DASH: TURBO '86</title>
+<style>
+  :root{
+    --ink:#0b0714;
+    --cab:#1a0f2e;
+    --cab2:#241640;
+    --magenta:#ff2d95;
+    --cyan:#29e0ff;
+    --gold:#ffd24a;
+    --cream:#f2ead7;
+    --green:#5ad469;
+    --red:#ff4d4d;
+  }
+  *{box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent;}
+  html,body{height:100%;}
+  body{
+    background:
+      radial-gradient(ellipse at 50% -10%, #2b1a52 0%, var(--ink) 60%),
+      var(--ink);
+    font-family:"Courier New", ui-monospace, Menlo, Consolas, monospace;
+    color:var(--cream);
+    display:flex; align-items:center; justify-content:center;
+    min-height:100%;
+    padding:10px;
+    overflow:hidden;
+  }
+  #cab{
+    width:min(960px, 100vw - 12px);
+    user-select:none;
+  }
+  /* Marquee */
+  #marquee{
+    text-align:center;
+    padding:10px 8px 8px;
+    background:linear-gradient(180deg, var(--cab2), var(--cab));
+    border:3px solid #000;
+    border-bottom:none;
+    border-radius:14px 14px 0 0;
+    box-shadow:0 0 24px rgba(255,45,149,.25) inset;
+  }
+  #marquee h1{
+    font-size:clamp(15px, 3.4vw, 26px);
+    letter-spacing:.35em;
+    color:var(--gold);
+    text-shadow:0 0 6px rgba(255,210,74,.8), 3px 3px 0 #7a2b00;
+    font-weight:900;
+  }
+  #marquee .sub{
+    letter-spacing:.5em;
+    font-size:clamp(8px, 1.4vw, 11px);
+    color:var(--cyan);
+    text-shadow:0 0 8px var(--cyan);
+    margin-top:3px;
+  }
+  /* Screen bezel + CRT */
+  #bezel{
+    position:relative;
+    border:3px solid #000;
+    background:#000;
+    padding:10px;
+    box-shadow:0 14px 40px rgba(0,0,0,.6);
+  }
+  #screenwrap{
+    position:relative;
+    border-radius:12px;
+    overflow:hidden;
+    box-shadow:0 0 0 3px #05030a, 0 0 34px rgba(41,224,255,.18) inset;
+  }
+  canvas{display:block; width:100%; height:auto; image-rendering:pixelated;}
+  /* CRT overlays */
+  .scanlines{
+    position:absolute; inset:0; pointer-events:none; z-index:6;
+    background:repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 1px, transparent 1px 3px);
+    mix-blend-mode:multiply;
+  }
+  .vignette{
+    position:absolute; inset:0; pointer-events:none; z-index:6;
+    background:radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%);
+  }
+  .flicker{
+    position:absolute; inset:0; pointer-events:none; z-index:6; opacity:.03;
+    background:#fff;
+    animation:flick 4s steps(60) infinite;
+  }
+  @keyframes flick{
+    0%,100%{opacity:.02} 10%{opacity:.05} 30%{opacity:.02} 50%{opacity:.06} 70%{opacity:.03}
+  }
+  @media (prefers-reduced-motion: reduce){ .flicker{animation:none;} }
+  /* Panels rendered over canvas */
+  .panel{
+    position:absolute; inset:0; z-index:8;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(8,4,18,.82);
+    backdrop-filter:blur(1px);
+    text-align:center; padding:14px;
+  }
+  .hidden{display:none !important;}
+  .title-big{
+    font-size:clamp(20px, 5vw, 42px);
+    letter-spacing:.22em; font-weight:900; color:var(--cream);
+    text-shadow:0 0 10px var(--magenta), 4px 4px 0 #520f33;
+  }
+  .blink{animation:blink 1.1s steps(2) infinite;}
+  @keyframes blink{50%{opacity:0}}
+  .kbd{
+    display:inline-block; border:2px solid var(--cream); border-bottom-width:4px;
+    padding:1px 7px; border-radius:5px; font-weight:bold; margin:0 2px; font-size:.9em;
+  }
+  .btn{
+    font-family:inherit; cursor:pointer;
+    background:var(--cab2); color:var(--cream);
+    border:2px solid var(--cream); border-radius:8px;
+    padding:9px 18px; font-size:14px; font-weight:900; letter-spacing:.14em;
+    box-shadow:0 4px 0 #000;
+    text-transform:uppercase;
+  }
+  .btn:hover{background:var(--magenta); color:#fff; text-shadow:0 0 6px #fff;}
+  .btn:active{transform:translateY(3px); box-shadow:0 1px 0 #000;}
+  .btn.cyan{border-color:var(--cyan); color:var(--cyan);}
+  .btn.cyan:hover{background:var(--cyan); color:#04202a; text-shadow:none;}
+  .btn.gold{border-color:var(--gold); color:var(--gold);}
+  .btn.gold:hover{background:var(--gold); color:#3a2600; text-shadow:none;}
+  .row{display:flex; gap:12px; flex-wrap:wrap; justify-content:center;}
+  .stat{
+    font-size:clamp(11px,2vw,14px); letter-spacing:.18em; color:var(--cyan);
+    text-shadow:0 0 8px rgba(41,224,255,.7); margin:4px 0;
+  }
+  .goldtxt{color:var(--gold); text-shadow:0 0 8px rgba(255,210,74,.7);}
+  /* SHOP */
+  #shop{justify-content:flex-start; overflow:hidden;}
+  #shop .shop-head{
+    width:100%; display:flex; align-items:center; justify-content:space-between;
+    padding:6px 6px 10px; gap:8px; flex-wrap:wrap;
+  }
+  #shop h2{
+    letter-spacing:.3em; color:var(--gold); font-size:clamp(13px,2.6vw,20px);
+    text-shadow:0 0 8px rgba(255,210,74,.8), 2px 2px 0 #5a3400;
+  }
+  .tabs{display:flex; gap:6px; flex-wrap:wrap;}
+  .tab{
+    font-family:inherit; cursor:pointer; letter-spacing:.12em; font-weight:900;
+    background:transparent; color:var(--cream); border:2px solid #4a3a6e;
+    padding:5px 10px; border-radius:7px; font-size:11px; text-transform:uppercase;
+  }
+  .tab.active, .rtab.active{border-color:var(--cyan); color:var(--cyan); box-shadow:0 0 10px rgba(41,224,255,.4);}
+  .rtab{
+    font-family:inherit; cursor:pointer; letter-spacing:.12em; font-weight:900;
+    background:transparent; color:var(--cream); border:2px solid #4a3a6e;
+    padding:5px 10px; border-radius:7px; font-size:11px; text-transform:uppercase;
+  }
+  #recBody{width:100%; flex:1; overflow-y:auto; padding:4px 8px 12px; display:flex; flex-direction:column; gap:9px;}
+  .dcard{
+    border:2px solid #4a3a6e; border-radius:10px; background:rgba(26,15,46,.9);
+    padding:9px 12px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; text-align:left;
+  }
+  .dcard.done{border-color:#3f7f57;}
+  .dcard .grow{flex:1; min-width:150px;}
+  .dcard .nm{font-size:11px; letter-spacing:.12em; font-weight:900; text-transform:uppercase;}
+  .dcard .desc{font-size:9px; color:#b9a8d8; line-height:1.35;}
+  .dcard .pr{font-size:11px; color:var(--gold); white-space:nowrap;}
+  .pbar{height:10px; background:#120a22; border:1px solid #4a3a6e; border-radius:5px; overflow:hidden; margin-top:5px;}
+  .pfill{height:100%; background:linear-gradient(90deg, var(--cyan), var(--magenta)); transition:width .3s;}
+  .dcard.ach{opacity:.5;}
+  .dcard.ach.unlocked{opacity:1; border-color:var(--gold); box-shadow:0 0 10px rgba(255,210,74,.22);}
+  .badge{
+    display:inline-block; margin-left:7px; background:var(--red); color:#fff;
+    border-radius:50%; min-width:16px; padding:1px 5px; font-size:10px;
+    box-shadow:0 0 8px var(--red);
+  }
+  .statline{display:flex; justify-content:space-between; border-bottom:1px dashed #4a3a6e; padding:6px 4px; font-size:12px; letter-spacing:.1em; width:100%;}
+  .statline b{color:var(--gold);}
+  #shopGrid{
+    width:100%; flex:1; overflow-y:auto;
+    display:grid; grid-template-columns:repeat(auto-fill, minmax(150px,1fr));
+    gap:10px; padding:4px 6px 10px;
+  }
+  .item{
+    border:2px solid #4a3a6e; border-radius:10px; background:rgba(26,15,46,.9);
+    padding:8px; display:flex; flex-direction:column; align-items:center; gap:6px;
+  }
+  .item.owned{border-color:#3f7f57;}
+  .item.equipped{border-color:var(--gold); box-shadow:0 0 12px rgba(255,210,74,.35);}
+  .item canvas{width:96px; height:64px; border-radius:6px; background:#0d0820;}
+  .item .nm{font-size:11px; letter-spacing:.12em; font-weight:900; text-transform:uppercase; text-align:center;}
+  .item .pr{font-size:11px; color:var(--gold);}
+  .item .desc{font-size:9px; color:#b9a8d8; text-align:center; min-height:22px; line-height:1.3;}
+  .buy{
+    font-family:inherit; cursor:pointer; width:100%;
+    border:2px solid var(--cream); background:#241640; color:var(--cream);
+    border-radius:7px; padding:5px 0; font-weight:900; font-size:10px; letter-spacing:.14em;
+    text-transform:uppercase;
+  }
+  .buy:hover{background:var(--magenta);}
+  .buy.own{border-color:var(--cyan); color:var(--cyan);}
+  .buy.own:hover{background:var(--cyan); color:#04202a;}
+  .buy.eq{border-color:var(--gold); color:var(--gold); cursor:default;}
+  .buy.cant{opacity:.45; cursor:not-allowed;}
+  /* control deck */
+  #deck{
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    background:linear-gradient(180deg, var(--cab), #120a22);
+    border:3px solid #000; border-top:none; border-radius:0 0 14px 14px;
+    padding:8px 14px; font-size:10px; letter-spacing:.14em; color:#9d8ec4;
+    flex-wrap:wrap;
+  }
+  #deck .dot{width:10px;height:10px;border-radius:50%;background:var(--red);box-shadow:0 0 8px var(--red);display:inline-block;margin-right:6px;}
+  #toast{
+    position:absolute; left:50%; top:12px; transform:translateX(-50%);
+    z-index:9; background:#000; border:2px solid var(--gold); color:var(--gold);
+    padding:6px 14px; border-radius:8px; letter-spacing:.14em; font-weight:900; font-size:11px;
+    opacity:0; transition:opacity .25s; pointer-events:none; text-transform:uppercase;
+    white-space:nowrap;
+  }
+  #toast.show{opacity:1;}
+</style>
+</head>
+<body>
+<div id="cab">
+  <div id="marquee">
+    <h1>&#9650; DINO DASH &#9650;</h1>
+    <div class="sub">TURBO '86 &bull; INSERT COIN</div>
+  </div>
+  <div id="bezel">
+    <div id="screenwrap">
+      <canvas id="game" width="900" height="440"></canvas>
+      <div class="scanlines"></div>
+      <div class="vignette"></div>
+      <div class="flicker"></div>
+      <div id="toast"></div>
+ 
+      <!-- TITLE -->
+      <div id="titlePanel" class="panel">
+        <div class="title-big">DINO DASH</div>
+        <div class="stat" style="margin-top:2px;">TURBO '86 EDITION</div>
+        <div style="height:14px"></div>
+        <div class="stat goldtxt" id="titleBank">BANK: 0 &#9679;</div>
+        <div class="stat" id="titleHi">HI-SCORE: 0</div>
+        <div style="height:16px"></div>
+        <div class="row">
+          <button class="btn" id="btnStart">&#9658; Start run</button>
+          <button class="btn gold" id="btnShop">&#9733; Marketplace</button>
+          <button class="btn cyan" id="btnDaily">&#9728; Daily<span id="dailyBadge" class="badge hidden">!</span></button>
+          <button class="btn" id="btnAwards">&#9819; Awards</button>
+        </div>
+        <div style="height:16px"></div>
+        <div class="stat" style="color:#b9a8d8; text-shadow:none; font-size:11px;">
+          <span class="kbd">SPACE</span>/<span class="kbd">&#9650;</span> jump &nbsp;
+          <span class="kbd">&#9660;</span> duck &nbsp;
+          <span class="kbd">P</span> pause &nbsp;
+          <span class="kbd">M</span> sound &nbsp; or tap screen
+        </div>
+      </div>
+ 
+      <!-- GAME OVER -->
+      <div id="overPanel" class="panel hidden">
+        <div class="title-big" style="text-shadow:0 0 10px var(--red), 4px 4px 0 #4d0f0f;">WIPEOUT!</div>
+        <div style="height:10px"></div>
+        <div class="stat" id="overScore">SCORE: 0</div>
+        <div class="stat goldtxt" id="overCoins">+0 COINS COLLECTED</div>
+        <div class="stat" id="overHi"></div>
+        <div style="height:14px"></div>
+        <div class="row">
+          <button class="btn" id="btnAgain">&#8635; Run again</button>
+          <button class="btn gold" id="btnShop2">&#9733; Marketplace</button>
+          <button class="btn cyan" id="btnMenu">Menu</button>
+        </div>
+      </div>
+ 
+      <!-- PAUSE -->
+      <div id="pausePanel" class="panel hidden">
+        <div class="title-big" style="font-size:clamp(18px,4vw,32px);">PAUSED</div>
+        <div style="height:12px"></div>
+        <div class="row">
+          <button class="btn" id="btnResume">&#9658; Resume</button>
+          <button class="btn cyan" id="btnQuit">Quit to menu</button>
+        </div>
+      </div>
+ 
+      <!-- SHOP -->
+      <div id="shop" class="panel hidden">
+        <div class="shop-head">
+          <h2>&#9733; MARKETPLACE</h2>
+          <div class="stat goldtxt" id="shopBank">0 &#9679;</div>
+          <div class="tabs">
+            <button class="tab active" data-tab="skins">Skins</button>
+            <button class="tab" data-tab="themes">Themes</button>
+            <button class="tab" data-tab="trails">Trails</button>
+            <button class="tab" data-tab="powers">Power-ups</button>
+          </div>
+          <button class="btn cyan" id="btnCloseShop" style="padding:6px 12px; font-size:11px;">&#10005; Close</button>
+        </div>
+        <div id="shopGrid"></div>
+      </div>
+ 
+      <!-- RECORDS: daily rewards, challenges, achievements, stats -->
+      <div id="recordsPanel" class="panel hidden" style="justify-content:flex-start;">
+        <div class="shop-head">
+          <h2>&#9819; PILOT LOG</h2>
+          <div class="stat goldtxt" id="recBank">0 &#9679;</div>
+          <div class="tabs">
+            <button class="rtab active" data-rtab="daily">Daily</button>
+            <button class="rtab" data-rtab="ach">Achievements</button>
+            <button class="rtab" data-rtab="stats">Stats</button>
+          </div>
+          <button class="btn cyan" id="btnCloseRec" style="padding:6px 12px; font-size:11px;">&#10005; Close</button>
+        </div>
+        <div id="recBody"></div>
+      </div>
+    </div>
+  </div>
+  <div id="deck">
+    <span><span class="dot"></span>1 CREDIT</span>
+    <span id="deckMsg">EARN COINS ON EVERY RUN &bull; SPEND THEM IN THE MARKETPLACE</span>
+    <span>&copy; 1986 PIXOSOFT</span>
+  </div>
+</div>
+ 
+<script>
+"use strict";
+/* ============================================================
+   DINO DASH: TURBO '86, a 2.5D retro runner
+   ============================================================ */
+const cvs = document.getElementById("game");
+const ctx = cvs.getContext("2d");
+const W = cvs.width, H = cvs.height;
+ctx.imageSmoothingEnabled = false;
+ 
+const GROUND_Y = H - 78;        // where feet sit
+const HORIZON_Y = H * 0.52;     // horizon line
+const PX = 4;                   // pixel cell size
+const EXT = 4;                  // 2.5D extrusion offset (tilted camera depth)
+ 
+/* ---------------- persistence ---------------- */
+const SAVE_KEY = "dinodash:save";
+let save = {
+  bank: 0,
+  hi: 0,
+  owned: ["skin_classic","theme_dusk","trail_none"],
+  eq: { skin:"skin_classic", theme:"theme_dusk", trail:"trail_none" },
+  stats: {runs:0,jumps:0,ducks:0,near:0,coinsAll:0,distAll:0,bestCoinsRun:0,shieldSaves:0,crates:0},
+  ach: [],
+  daily: null,
+  streak: 0,
+  lastClaim: ""
+};
+let memoryOnly = false;
+ 
+async function loadSave(){
+  try{
+    if(!window.storage) throw new Error("no storage");
+    const res = await window.storage.get(SAVE_KEY);
+    if(res && res.value){
+      const s = JSON.parse(res.value);
+      save = Object.assign(save, s);
+      save.eq = Object.assign({skin:"skin_classic",theme:"theme_dusk",trail:"trail_none"}, s.eq||{});
+      if(!Array.isArray(save.owned)) save.owned = ["skin_classic","theme_dusk","trail_none"];
+      save.stats = Object.assign({runs:0,jumps:0,ducks:0,near:0,coinsAll:0,distAll:0,bestCoinsRun:0,shieldSaves:0,crates:0}, s.stats||{});
+      save.ach = Array.isArray(s.ach) ? s.ach : [];
+      save.streak = s.streak||0;
+      save.lastClaim = s.lastClaim||"";
+      save.daily = s.daily||null;
+    }
+  }catch(e){ memoryOnly = true; }
+  refreshMetaUI();
+}
+let saveTimer = null;
+function persist(){
+  refreshMetaUI();
+  if(memoryOnly) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async ()=>{
+    try{ await window.storage.set(SAVE_KEY, JSON.stringify(save)); }
+    catch(e){ memoryOnly = true; }
+  }, 250);
+}
+ 
+/* ---------------- achievements ---------------- */
+const ACH = {
+  a_first:   {n:"First Steps",    d:"Finish your first run.",            r:25},
+  a_score1k: {n:"Cruising",       d:"Score 1,000 in one run.",           r:50},
+  a_score5k: {n:"Turbocharged",   d:"Score 5,000 in one run.",           r:150},
+  a_score10k:{n:"Legend of '86",  d:"Score 10,000 in one run.",          r:400},
+  a_coins50: {n:"Pocket Change",  d:"Grab 50 coins in one run.",         r:50},
+  a_coins150:{n:"Coin Vacuum",    d:"Grab 150 coins in one run.",        r:150},
+  a_rich:    {n:"Money Bin",      d:"Earn 2,000 lifetime coins.",        r:200},
+  a_jump500: {n:"Frequent Flyer", d:"Jump 500 times, lifetime.",         r:75},
+  a_duck50:  {n:"Limbo Champ",    d:"Duck 50 times, lifetime.",          r:50},
+  a_near25:  {n:"Daredevil",      d:"25 near misses, lifetime.",         r:100},
+  a_shield:  {n:"Bonehead",       d:"Get saved by the Bone Shield.",     r:75},
+  a_drip:    {n:"Fashionista",    d:"Own 3 skins.",                      r:100},
+  a_closet:  {n:"Full Wardrobe",  d:"Own every skin.",                   r:500},
+  a_crate:   {n:"Gambler",        d:"Open a Mystery Crate.",             r:50},
+  a_streak7: {n:"Regular",        d:"Reach a 7-day login streak.",       r:300},
+  a_marathon:{n:"Marathon Rex",   d:"Run 42,195 m lifetime.",            r:250}
+};
+function unlockAch(id){
+  if(!ACH[id] || save.ach.includes(id)) return;
+  save.ach.push(id);
+  save.bank += ACH[id].r;
+  queueToast("&#9819; " + ACH[id].n.toUpperCase() + " +" + ACH[id].r + " &#9679;");
+  persist();
+}
+function evalAchievements(){
+  const st = save.stats;
+  const skinCount = Object.keys(SKINS).filter(owns).length;
+  const cond = {
+    a_first: st.runs>=1,
+    a_score1k: save.hi>=1000, a_score5k: save.hi>=5000, a_score10k: save.hi>=10000,
+    a_coins50: st.bestCoinsRun>=50, a_coins150: st.bestCoinsRun>=150,
+    a_rich: st.coinsAll>=2000,
+    a_jump500: st.jumps>=500, a_duck50: st.ducks>=50, a_near25: st.near>=25,
+    a_shield: st.shieldSaves>=1,
+    a_drip: skinCount>=3, a_closet: skinCount>=Object.keys(SKINS).length,
+    a_crate: st.crates>=1, a_streak7: save.streak>=7,
+    a_marathon: st.distAll>=42195
+  };
+  for(const id in cond) if(cond[id]) unlockAch(id);
+}
+ 
+/* ---------------- dailies (date-seeded, saved with the persistent save) ---------------- */
+function dateStr(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+function todayStr(){ return dateStr(new Date()); }
+function dateStrOffset(off){ const d=new Date(); d.setDate(d.getDate()+off); return dateStr(d); }
+function hashStr(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h=(h^s.charCodeAt(i))>>>0; h=Math.imul(h,16777619)>>>0; } return h>>>0; }
+function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+ 
+const CH_POOL = [
+  {id:"c_score", type:"run", stat:"score", lbl:g=>"Score "+g+" in one run",        tiers:[1500,2500,4000]},
+  {id:"c_coins", type:"run", stat:"coins", lbl:g=>"Grab "+g+" coins in one run",   tiers:[40,60,90]},
+  {id:"c_secs",  type:"run", stat:"secs",  lbl:g=>"Survive "+g+"s in one run",     tiers:[45,70,100]},
+  {id:"c_jumps", type:"day", stat:"jumps", lbl:g=>"Jump "+g+" times today",        tiers:[60,100,160]},
+  {id:"c_ducks", type:"day", stat:"ducks", lbl:g=>"Duck "+g+" times today",        tiers:[15,25,40]},
+  {id:"c_near",  type:"day", stat:"near",  lbl:g=>"Land "+g+" near misses today",  tiers:[5,8,12]}
+];
+const CH_REWARDS = [60,100,150];
+function ensureDaily(){
+  const td = todayStr();
+  if(save.daily && save.daily.date===td) return;
+  const rng = mulberry32(hashStr("dash"+td));
+  const pool = CH_POOL.slice();
+  const ch = [];
+  for(let i=0;i<3;i++){
+    const tpl = pool.splice(Math.floor(rng()*pool.length), 1)[0];
+    const ti = Math.floor(rng()*3);
+    ch.push({id:tpl.id, goal:tpl.tiers[ti], prog:0, done:false, reward:CH_REWARDS[ti]});
+  }
+  save.daily = {date:td, ch};
+  persist();
+}
+const LOGIN_REWARDS = [50,75,100,125,150,200,300];
+function loginClaimable(){ return save.lastClaim !== todayStr(); }
+function claimLogin(){
+  if(!loginClaimable()) return;
+  save.streak = (save.lastClaim === dateStrOffset(-1)) ? save.streak+1 : 1;
+  save.lastClaim = todayStr();
+  const amt = LOGIN_REWARDS[Math.min(save.streak,7)-1];
+  save.bank += amt;
+  sfx.buy();
+  queueToast("DAY "+save.streak+" LOGIN: +"+amt+" &#9679;");
+  evalAchievements();
+  persist();
+}
+function endOfRun(){
+  const st = save.stats;
+  st.runs++; st.jumps += runStats.jumps; st.ducks += runStats.ducks; st.near += runStats.near;
+  st.coinsAll += runCoins; st.distAll += score;
+  st.bestCoinsRun = Math.max(st.bestCoinsRun||0, runCoins);
+  ensureDaily();
+  const runVals = {score: score, coins: runCoins, secs: Math.floor(runStats.secs)};
+  for(const c of save.daily.ch){
+    if(c.done) continue;
+    const tpl = CH_POOL.find(t=>t.id===c.id);
+    if(!tpl) continue;
+    if(tpl.type==="run") c.prog = Math.max(c.prog, runVals[tpl.stat]||0);
+    else c.prog += runStats[tpl.stat]||0;
+    c.prog = Math.min(c.prog, c.goal);
+    if(c.prog >= c.goal){
+      c.done = true; save.bank += c.reward;
+      queueToast("CHALLENGE CLEAR! +"+c.reward+" &#9679;");
+    }
+  }
+  evalAchievements();
+}
+ 
+/* ---------------- audio (tiny chip synth) ---------------- */
+let AC = null, muted = false;
+function ac(){ if(!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } return AC; }
+function beep(freq, dur, type, vol, slide){
+  if(muted) return; const a = ac(); if(!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type||"square"; o.frequency.setValueAtTime(freq, a.currentTime);
+  if(slide) o.frequency.exponentialRampToValueAtTime(Math.max(30,freq+slide), a.currentTime+dur);
+  g.gain.setValueAtTime(vol||0.08, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime+dur);
+  o.connect(g).connect(a.destination);
+  o.start(); o.stop(a.currentTime+dur);
+}
+const sfx = {
+  jump(){ beep(320,.16,"square",.07,420); },
+  coin(){ beep(1180,.07,"square",.06); setTimeout(()=>beep(1570,.12,"square",.06),60); },
+  hit(){ beep(180,.3,"sawtooth",.12,-140); beep(90,.35,"square",.1,-60); },
+  buy(){ [660,880,1100,1320].forEach((f,i)=>setTimeout(()=>beep(f,.09,"square",.06),i*70)); },
+  equip(){ beep(520,.08,"triangle",.07); setTimeout(()=>beep(780,.1,"triangle",.07),70); },
+  deny(){ beep(140,.18,"square",.09,-40); },
+  click(){ beep(900,.04,"square",.04); },
+  shield(){ beep(500,.2,"triangle",.09,300); },
+  milestone(){ beep(880,.08,"square",.05); setTimeout(()=>beep(1170,.12,"square",.05),80); }
+};
+ 
+/* ---------------- pixel sprites ---------------- */
+/* chars: b body, d dark shade, l light belly, w eye white, k pupil */
+const DINO_BASE = [
+".........bbbbbb",
+"........bbbbbbd",
+"........bwkbbbd",
+"........bbbbbbd",
+"........blllbb.",
+"........blbbbd.",
+"b.......bbbb...",
+"b......bbbbbb..",
+"bb....bbbbbd...",
+".bb.bbbbbbbd...",
+"..bbbbbbbbbd...",
+"...bbbbbbbd....",
+"....bbbbbb.....",
+".....bbbb......"
+];
+const LEGS_A = [
+".....b..b......",
+"....bb..b......",
+"........bb....."
+];
+const LEGS_B = [
+".....b..b......",
+".....b..bb.....",
+"....bb........."
+];
+const LEGS_AIR = [
+".....b..b......",
+".....b...b.....",
+"....bb...bb...."
+];
+const DINO_DUCK = [
+"..................bbbb",
+".............bbbbbwkbd",
+".....b..bbbbbbbbbbbbbd",
+".....bbbbbbblllbbbbbb.",
+"bb..bbbbbbbbbbbbbd....",
+".bbbbbbbbbbbbbbd......",
+"..bbbbbbbbbbbd........",
+"...bbbbbbbbb..........",
+"....b...b.............",
+"....bb..bb............"
+];
+const CACTUS_S = [
+"..bb...",
+"..bbd..",
+"b.bbd.b",
+"b.bbd.b",
+"bbbbdbb",
+"..bbd..",
+"..bbd..",
+"..bbd..",
+"..bbd..",
+"..bbd.."
+];
+const CACTUS_T = [
+"...bb...",
+"...bbd..",
+"...bbd..",
+"b..bbd.b",
+"b..bbd.b",
+"b..bbd.b",
+"bb.bbdbb",
+".bbbbd..",
+"...bbd..",
+"...bbd..",
+"...bbd..",
+"...bbd..",
+"...bbd..",
+"...bbd.."
+];
+const ROCK = [
+"...bbbb...",
+"..bbbbbd..",
+".bbbbbbbd.",
+"bbbbbbbbdd",
+"bbbbbbbddd",
+"bbbbbbbddd"
+];
+const FLYER_A = [
+"bb..........",
+"bbb.........",
+".bbb........",
+"..bbbbbbb...",
+"..bbbbbbbbbw",
+"....bbbbbbb.",
+"......b.....",
+"......bb...."
+];
+const FLYER_B = [
+"............",
+"............",
+"..bbbbbbb...",
+"..bbbbbbbbbw",
+".bbbbbbbbbb.",
+"bbb...bb....",
+"bb.....bb...",
+"b.......b..."
+];
+ 
+function drawMap(map, x, y, pal, scale, glow){
+  // 2.5D: dark extrusion up-right first (camera tilted from head-on)
+  const s = scale||PX;
+  if(glow){ ctx.save(); ctx.shadowColor = glow; ctx.shadowBlur = 14; }
+  for(let pass=0; pass<2; pass++){
+    for(let r=0;r<map.length;r++){
+      const row = map[r];
+      for(let c=0;c<row.length;c++){
+        const ch = row[c];
+        if(ch === ".") continue;
+        if(pass===0){
+          ctx.fillStyle = pal.ext;
+          ctx.fillRect(x+c*s+EXT, y+r*s-EXT, s, s);
+        }else{
+          ctx.fillStyle = pal[ch] || pal.b;
+          ctx.fillRect(x+c*s, y+r*s, s, s);
+        }
+      }
+    }
+  }
+  if(glow) ctx.restore();
+}
+ 
+/* ---------------- catalogs ---------------- */
+const SKINS = {
+  skin_classic:{name:"Rex Classic", price:0,   desc:"The one that started it all.",
+    pal:{b:"#5ad469", d:"#2f8f42", l:"#c9f5c6", w:"#ffffff", k:"#111111", ext:"#1c5c2c"}},
+  skin_ice:{name:"Permafrost", price:150, desc:"Chill runner from the ice age.",
+    pal:{b:"#8fd8ff", d:"#4d9dd6", l:"#e8f9ff", w:"#ffffff", k:"#0b2a4a", ext:"#2a5f8f"}},
+  skin_lava:{name:"Magmadon", price:200, desc:"Runs hot. Literally.",
+    pal:{b:"#3a2020", d:"#ff6a1a", l:"#ffb347", w:"#ffd24a", k:"#200a0a", ext:"#1c0d0d"}},
+  skin_bubble:{name:"Bubblegum", price:250, desc:"Chews obstacles for breakfast.",
+    pal:{b:"#ff8ad4", d:"#d64fa0", l:"#ffd6ee", w:"#ffffff", k:"#5a1040", ext:"#8f2f6a"}},
+  skin_retro:{name:"Monochrome", price:300, desc:"Straight off a 1986 handheld.",
+    pal:{b:"#c9c9c9", d:"#8a8a8a", l:"#efefef", w:"#ffffff", k:"#000000", ext:"#555555"}},
+  skin_neon:{name:"Neon Volt", price:400, desc:"Glows in the dark. Warranty void.",
+    pal:{b:"#29e0ff", d:"#0e8fb0", l:"#c8f9ff", w:"#ffffff", k:"#003040", ext:"#08556b"}, glow:"#29e0ff"},
+  skin_shadow:{name:"Void Walker", price:500, desc:"Seen only by its eyes.",
+    pal:{b:"#15121f", d:"#2b2440", l:"#251d38", w:"#ff2d95", k:"#ffffff", ext:"#000000"}, glow:"#ff2d95"},
+  skin_gold:{name:"24-Karat", price:750, desc:"Pure flex. Coins bow to you.",
+    pal:{b:"#ffd24a", d:"#d69a1e", l:"#fff3c2", w:"#ffffff", k:"#4a2f00", ext:"#8f6510"}, glow:"#ffd24a", shimmer:true}
+};
+const THEMES = {
+  theme_dusk:{name:"Desert Dusk", price:0, desc:"Sunset over the dunes.",
+    skyTop:"#2a1444", skyBot:"#ff9b54", sun:"#ffd27d", sunStripe:false, grid:"rgba(255,155,84,.5)",
+    ground:"#b06a3c", groundHi:"#d18f55", deco:"mesa", ambient:"stars", horizon:"#ffcf9e"},
+  theme_synth:{name:"Synthwave", price:200, desc:"Ride the grid forever.",
+    skyTop:"#0d0028", skyBot:"#3d0a6b", sun:"#ff6ad5", sunStripe:true, grid:"rgba(41,224,255,.65)",
+    ground:"#14082b", groundHi:"#241245", deco:"peaks", ambient:"stars", horizon:"#ff2d95"},
+  theme_arctic:{name:"Arctic Night", price:250, desc:"Aurora over the tundra.",
+    skyTop:"#04101f", skyBot:"#1c4a6e", sun:"#e8f4ff", sunStripe:false, grid:"rgba(191,234,255,.4)",
+    ground:"#cfe9f7", groundHi:"#eef9ff", deco:"berg", ambient:"snow", horizon:"#9fd8ff", moon:true},
+  theme_volcano:{name:"Volcano Rim", price:300, desc:"Do not stop to sightsee.",
+    skyTop:"#160303", skyBot:"#8f1d00", sun:"#ff4d00", sunStripe:false, grid:"rgba(255,156,84,.45)",
+    ground:"#241111", groundHi:"#3d1c1c", deco:"volcano", ambient:"embers", horizon:"#ff7a2a"},
+  theme_matrix:{name:"Mainframe", price:400, desc:"There is no cactus.",
+    skyTop:"#000000", skyBot:"#02150a", sun:"#00ff66", sunStripe:false, grid:"rgba(0,255,102,.55)",
+    ground:"#01130a", groundHi:"#03301a", deco:"none", ambient:"glyphs", horizon:"#00ff66", wire:true}
+};
+const TRAILS = {
+  trail_none:{name:"No Trail", price:0, desc:"Clean and aerodynamic.", kind:"none"},
+  trail_dust:{name:"Dust Kicker", price:100, desc:"Extra chunky dust clouds.", kind:"dust", color:"#c9a06a"},
+  trail_pixel:{name:"Pixel Bits", price:200, desc:"Sheds little cyan pixels.", kind:"pixel", color:"#29e0ff"},
+  trail_fire:{name:"Afterburner", price:300, desc:"Leave scorch marks.", kind:"fire", color:"#ff6a1a"},
+  trail_rainbow:{name:"Prism Wake", price:450, desc:"Full spectrum drip.", kind:"rainbow"}
+};
+const POWERS = {
+  pw_dbl:{name:"Double Jump", price:400, desc:"Jump once more, mid-air. Permanent.", icon:"dj"},
+  pw_magnet:{name:"Coin Magnet", price:500, desc:"Coins bend toward you. Permanent.", icon:"mag"},
+  pw_shield:{name:"Bone Shield", price:600, desc:"Survive one hit per run. Permanent.", icon:"sh"}
+};
+const CATS = { skins:SKINS, themes:THEMES, trails:TRAILS, powers:POWERS };
+const EQ_SLOT = { skins:"skin", themes:"theme", trails:"trail" };
+ 
+const owns = id => save.owned.includes(id);
+const theme = () => THEMES[save.eq.theme] || THEMES.theme_dusk;
+const skin  = () => SKINS[save.eq.skin] || SKINS.skin_classic;
+const trail = () => TRAILS[save.eq.trail] || TRAILS.trail_none;
+ 
+/* ---------------- game state ---------------- */
+let mode = "title"; // title | play | pause | dead | shop
+let shopFrom = "title";
+let t = 0, last = 0;
+let speed, dist, score, runCoins, gridOff, spawnT, coinT, flyFrame, shieldUp, jumpsLeft;
+let obstacles = [], coins = [], parts = [], ambient = [], decos = [], floats = [];
+let dino = { x:110, y:GROUND_Y, vy:0, ducking:false, onGround:true, dead:false, animT:0 };
+let shake = 0, milestone = 0;
+let runStats = {jumps:0, ducks:0, near:0, secs:0};
+ 
+function resetRun(){
+  speed = 340; dist = 0; score = 0; runCoins = 0; gridOff = 0;
+  spawnT = 1.2; coinT = 2.0; flyFrame = 0;
+  obstacles = []; coins = []; parts = []; floats = [];
+  runStats = {jumps:0, ducks:0, near:0, secs:0};
+  dino = { x:110, y:GROUND_Y, vy:0, ducking:false, onGround:true, dead:false, animT:0 };
+  shieldUp = owns("pw_shield");
+  jumpsLeft = owns("pw_dbl") ? 2 : 1;
+  shake = 0; milestone = 0;
+  seedDecos();
+}
+function seedDecos(){
+  decos = [];
+  for(let i=0;i<6;i++) decos.push({x: i*220 + Math.random()*120, kind:"far", seed:Math.random()});
+  ambient = [];
+  for(let i=0;i<46;i++) ambient.push({x:Math.random()*W, y:Math.random()*H, s:Math.random(), v:.4+Math.random()});
+}
+seedDecos();
+ 
+/* ---------------- input ---------------- */
+function jump(){
+  if(mode !== "play" || dino.dead) return;
+  if(dino.onGround){
+    dino.vy = -760; dino.onGround = false; jumpsLeft = (owns("pw_dbl")?2:1)-1;
+    runStats.jumps++;
+    sfx.jump(); puff(6);
+  } else if(jumpsLeft > 0){
+    dino.vy = -640; jumpsLeft--;
+    runStats.jumps++;
+    sfx.jump();
+    for(let i=0;i<8;i++) parts.push({x:dino.x+30,y:dino.y-6,vx:(Math.random()-.5)*160,vy:60+Math.random()*80,life:.4,c:"#ffffff",s:3});
+  }
+  dino.ducking = false;
+}
+function setDuck(v){
+  if(mode !== "play" || dino.dead) return;
+  if(v && dino.onGround && !dino.ducking) runStats.ducks++;
+  dino.ducking = v && dino.onGround;
+  if(v && !dino.onGround) dino.vy += 900; // fast-fall
+}
+addEventListener("keydown", e=>{
+  if(["Space","ArrowUp","ArrowDown","KeyP","KeyM","Enter"].includes(e.code)) e.preventDefault();
+  if(e.code==="KeyM"){ muted=!muted; toast(muted?"SOUND OFF":"SOUND ON"); return; }
+  if(e.code==="KeyP"){ togglePause(); return; }
+  if(mode==="title" && (e.code==="Space"||e.code==="Enter")){ startRun(); return; }
+  if(mode==="dead" && (e.code==="Space"||e.code==="Enter")){ startRun(); return; }
+  if(e.code==="Space"||e.code==="ArrowUp") jump();
+  if(e.code==="ArrowDown") setDuck(true);
+});
+addEventListener("keyup", e=>{ if(e.code==="ArrowDown") setDuck(false); });
+let touchDuckTimer=null;
+cvs.addEventListener("pointerdown", e=>{
+  ac() && AC.resume && AC.resume();
+  if(mode!=="play") return;
+  const rect = cvs.getBoundingClientRect();
+  const y = (e.clientY-rect.top)/rect.height;
+  if(y>0.72){ setDuck(true); clearTimeout(touchDuckTimer); touchDuckTimer=setTimeout(()=>setDuck(false),450); }
+  else jump();
+});
+cvs.addEventListener("pointerup", ()=> setDuck(false));
+ 
+/* ---------------- panels ---------------- */
+const $ = id => document.getElementById(id);
+function show(id){ ["titlePanel","overPanel","pausePanel","shop","recordsPanel"].forEach(p=>$(p).classList.add("hidden")); if(id) $(id).classList.remove("hidden"); }
+function toast(msg){
+  const el = $("toast"); el.innerHTML = msg; el.classList.add("show");
+  clearTimeout(toast._t); toast._t = setTimeout(()=>el.classList.remove("show"), 1600);
+}
+const toastQ = [];
+let toastBusy = false;
+function queueToast(msg){ toastQ.push(msg); pumpToast(); }
+function pumpToast(){
+  if(toastBusy || !toastQ.length) return;
+  toastBusy = true; toast(toastQ.shift());
+  setTimeout(()=>{ toastBusy=false; pumpToast(); }, 1750);
+}
+function refreshMetaUI(){
+  $("titleBank").innerHTML = "BANK: " + save.bank + " &#9679;";
+  $("titleHi").textContent = "HI-SCORE: " + save.hi;
+  $("shopBank").innerHTML = save.bank + " &#9679;";
+  $("recBank").innerHTML = save.bank + " &#9679;";
+  $("dailyBadge").classList.toggle("hidden", !loginClaimable());
+}
+function startRun(){ ac() && AC.resume && AC.resume(); resetRun(); mode="play"; show(null); }
+function togglePause(){
+  if(mode==="play"){ mode="pause"; show("pausePanel"); }
+  else if(mode==="pause"){ mode="play"; show(null); last=performance.now(); }
+}
+function die(){
+  if(shieldUp){
+    shieldUp=false; sfx.shield(); toast("BONE SHIELD SAVED YOU!");
+    save.stats.shieldSaves++; unlockAch("a_shield");
+    obstacles = obstacles.filter(o=>o.x > dino.x+140 || o.x < dino.x-60);
+    shake = 10;
+    for(let i=0;i<20;i++) parts.push({x:dino.x+30,y:dino.y-30,vx:(Math.random()-.5)*400,vy:(Math.random()-.7)*300,life:.6,c:"#29e0ff",s:4});
+    return;
+  }
+  dino.dead = true; mode = "dead"; shake = 14; sfx.hit();
+  save.bank += runCoins;
+  let newHi = false;
+  if(score > save.hi){ save.hi = score; newHi = true; }
+  endOfRun();
+  persist();
+  $("overScore").textContent = "SCORE: " + score;
+  $("overCoins").innerHTML = "+" + runCoins + " COINS &#9679; BANK: " + save.bank;
+  $("overHi").textContent = newHi ? "&#9733; NEW HI-SCORE! &#9733;" : "HI-SCORE: " + save.hi;
+  if(newHi) $("overHi").innerHTML = "&#9733; NEW HI-SCORE! &#9733;";
+  setTimeout(()=>show("overPanel"), 450);
+}
+$("btnStart").onclick = startRun;
+$("btnAgain").onclick = startRun;
+$("btnResume").onclick = togglePause;
+$("btnQuit").onclick = ()=>{ mode="title"; show("titlePanel"); };
+$("btnMenu").onclick = ()=>{ mode="title"; show("titlePanel"); };
+$("btnShop").onclick = ()=>openShop("title");
+$("btnShop2").onclick = ()=>openShop("dead");
+$("btnCloseShop").onclick = ()=>{
+  sfx.click();
+  if(shopFrom==="dead"){ mode="dead"; show("overPanel"); }
+  else { mode="title"; show("titlePanel"); }
+};
+ 
+/* ---------------- shop ---------------- */
+let curTab = "skins";
+document.querySelectorAll(".tab").forEach(b=>{
+  b.onclick = ()=>{ sfx.click(); curTab = b.dataset.tab;
+    document.querySelectorAll(".tab").forEach(x=>x.classList.toggle("active", x===b));
+    buildShop(); };
+});
+function openShop(from){ shopFrom = from; mode="shop"; show("shop"); buildShop(); }
+ 
+function buildShop(){
+  refreshMetaUI();
+  const grid = $("shopGrid"); grid.innerHTML = "";
+  const cat = CATS[curTab];
+  Object.keys(cat).forEach(id=>{
+    const item = cat[id];
+    const owned = owns(id);
+    const slot = EQ_SLOT[curTab];
+    const equipped = slot ? save.eq[slot]===id : owned;
+    const card = document.createElement("div");
+    card.className = "item" + (owned?" owned":"") + (equipped?" equipped":"");
+    const pv = document.createElement("canvas");
+    pv.width = 96; pv.height = 64;
+    card.appendChild(pv);
+    drawPreview(pv, curTab, id);
+    const nm = document.createElement("div"); nm.className="nm"; nm.textContent=item.name; card.appendChild(nm);
+    const ds = document.createElement("div"); ds.className="desc"; ds.textContent=item.desc; card.appendChild(ds);
+    const pr = document.createElement("div"); pr.className="pr";
+    pr.innerHTML = item.price===0 ? "FREE" : item.price + " &#9679;";
+    card.appendChild(pr);
+    const btn = document.createElement("button");
+    if(equipped && slot){ btn.className="buy eq"; btn.textContent="EQUIPPED"; }
+    else if(owned && slot){ btn.className="buy own"; btn.textContent="EQUIP";
+      btn.onclick=()=>{ save.eq[slot]=id; persist(); sfx.equip(); buildShop(); };
+    }
+    else if(owned){ btn.className="buy eq"; btn.textContent="OWNED"; }
+    else if(save.bank >= item.price){ btn.className="buy"; btn.textContent="BUY";
+      btn.onclick=()=>{
+        save.bank -= item.price; save.owned.push(id);
+        if(slot) save.eq[slot]=id;
+        evalAchievements();
+        persist(); sfx.buy(); toast(item.name.toUpperCase()+" UNLOCKED!"); buildShop();
+      };
+    }
+    else { btn.className="buy cant"; btn.textContent="NEED "+(item.price-save.bank)+" MORE"; btn.onclick=()=>sfx.deny(); }
+    card.appendChild(btn);
+    grid.appendChild(card);
+  });
+  if(curTab==="powers"){
+    const CRATE_PRICE = 250;
+    const remaining = [...Object.keys(SKINS), ...Object.keys(THEMES), ...Object.keys(TRAILS)].filter(id=>!owns(id));
+    const card = document.createElement("div"); card.className = "item";
+    const pv = document.createElement("canvas"); pv.width=96; pv.height=64; card.appendChild(pv);
+    const c = pv.getContext("2d");
+    c.fillStyle="#0d0820"; c.fillRect(0,0,96,64);
+    c.strokeStyle="#ffd24a"; c.lineWidth=3; c.strokeRect(28,16,40,36);
+    c.fillStyle="#ffd24a"; c.fillRect(24,28,48,7);
+    c.fillStyle="#ff2d95"; c.font="900 24px monospace"; c.fillText("?", 42, 46);
+    const nm=document.createElement("div"); nm.className="nm"; nm.textContent="Mystery Crate"; card.appendChild(nm);
+    const ds=document.createElement("div"); ds.className="desc";
+    ds.textContent = remaining.length ? "One random unowned skin, theme, or trail. "+remaining.length+" left in the pool." : "The pool is empty. You own it all.";
+    card.appendChild(ds);
+    const pr=document.createElement("div"); pr.className="pr"; pr.innerHTML=CRATE_PRICE+" &#9679;"; card.appendChild(pr);
+    const btn=document.createElement("button");
+    if(!remaining.length){ btn.className="buy eq"; btn.textContent="ALL OWNED"; }
+    else if(save.bank >= CRATE_PRICE){ btn.className="buy"; btn.textContent="OPEN"; btn.onclick=()=>openCrate(CRATE_PRICE); }
+    else { btn.className="buy cant"; btn.textContent="NEED "+(CRATE_PRICE-save.bank)+" MORE"; btn.onclick=()=>sfx.deny(); }
+    card.appendChild(btn);
+    grid.appendChild(card);
+  }
+}
+function openCrate(price){
+  const pool = [...Object.keys(SKINS), ...Object.keys(THEMES), ...Object.keys(TRAILS)].filter(id=>!owns(id));
+  if(!pool.length || save.bank < price){ sfx.deny(); return; }
+  save.bank -= price;
+  const id = pool[Math.floor(Math.random()*pool.length)];
+  save.owned.push(id);
+  save.stats.crates++;
+  const item = SKINS[id] || THEMES[id] || TRAILS[id];
+  sfx.buy();
+  queueToast("CRATE DROP: " + item.name.toUpperCase() + "!");
+  unlockAch("a_crate");
+  evalAchievements();
+  persist();
+  buildShop();
+}
+ 
+function drawPreview(pv, tab, id){
+  const c = pv.getContext("2d");
+  c.imageSmoothingEnabled = false;
+  c.fillStyle = "#0d0820"; c.fillRect(0,0,96,64);
+  if(tab==="skins"){
+    const s = SKINS[id];
+    c.save();
+    if(s.glow){ c.shadowColor=s.glow; c.shadowBlur=8; }
+    drawMapOn(c, DINO_BASE.concat(LEGS_A), 14, 6, s.pal, 3);
+    c.restore();
+  } else if(tab==="themes"){
+    const th = THEMES[id];
+    const g = c.createLinearGradient(0,0,0,40);
+    g.addColorStop(0, th.skyTop); g.addColorStop(1, th.skyBot);
+    c.fillStyle = g; c.fillRect(0,0,96,40);
+    c.fillStyle = th.sun; c.beginPath(); c.arc(70,26,12,0,7); c.fill();
+    if(th.sunStripe){ c.fillStyle = th.skyBot; for(let i=0;i<3;i++) c.fillRect(56, 26+i*4, 30, 2); }
+    c.fillStyle = th.ground; c.fillRect(0,40,96,24);
+    c.strokeStyle = th.grid; c.lineWidth=1;
+    for(let i=0;i<6;i++){ c.beginPath(); c.moveTo(48,40); c.lineTo(i*20-10, 64); c.stroke(); }
+    c.beginPath(); c.moveTo(0,46); c.lineTo(96,46); c.stroke();
+    c.beginPath(); c.moveTo(0,54); c.lineTo(96,54); c.stroke();
+  } else if(tab==="trails"){
+    const tr = TRAILS[id];
+    drawMapOn(c, DINO_BASE.concat(LEGS_A), 40, 12, SKINS[save.eq.skin].pal, 2.4);
+    if(tr.kind!=="none"){
+      for(let i=0;i<10;i++){
+        const cx = 34 - i*3.4, cy = 46 + Math.sin(i)*4;
+        c.fillStyle = tr.kind==="rainbow" ? "hsl("+(i*36)+",90%,60%)" : tr.color;
+        c.globalAlpha = 1 - i/11;
+        c.fillRect(cx, cy, 4, 4);
+      }
+      c.globalAlpha = 1;
+    }
+  } else {
+    // powers icons
+    c.strokeStyle="#ffd24a"; c.fillStyle="#ffd24a"; c.lineWidth=3;
+    if(id==="pw_dbl"){
+      c.font="900 26px monospace"; c.fillText("\u2191\u2191", 30, 40);
+    } else if(id==="pw_magnet"){
+      c.beginPath(); c.arc(48,34,16,Math.PI,0); c.stroke();
+      c.fillRect(30,34,8,12); c.fillRect(58,34,8,12);
+      c.fillStyle="#29e0ff"; c.fillRect(30,46,8,5); c.fillRect(58,46,8,5);
+    } else {
+      c.beginPath(); c.moveTo(48,12); c.lineTo(66,20); c.lineTo(62,44); c.lineTo(48,54); c.lineTo(34,44); c.lineTo(30,20); c.closePath();
+      c.stroke();
+      c.font="900 20px monospace"; c.fillText("1", 43, 40);
+    }
+  }
+}
+function drawMapOn(c, map, x, y, pal, s){
+  for(let r=0;r<map.length;r++){
+    const row=map[r];
+    for(let cc=0;cc<row.length;cc++){
+      const ch=row[cc]; if(ch===".") continue;
+      c.fillStyle = pal.ext; c.fillRect(x+cc*s+2, y+r*s-2, s, s);
+    }
+  }
+  for(let r=0;r<map.length;r++){
+    const row=map[r];
+    for(let cc=0;cc<row.length;cc++){
+      const ch=row[cc]; if(ch===".") continue;
+      c.fillStyle = pal[ch]||pal.b; c.fillRect(x+cc*s, y+r*s, s, s);
+    }
+  }
+}
+ 
+/* ---------------- spawning ---------------- */
+const JUMP_AIR = (2*760)/2100;            // full jump airtime, from the physics constants
+function difficulty(){
+  // smooth 0 -> ~1 ramp: ~0.5 by score 950, ~0.86 by 2800, never quite maxes
+  return 1 - Math.exp(-score/1400);
+}
+function minGapPx(){
+  // reaction buffer shrinks as difficulty climbs, so obstacles pack tighter,
+  // but the airtime term keeps every pair clearable no matter how concentrated
+  const react = 0.30 - 0.14*difficulty();   // 0.30s (early) -> 0.16s (late)
+  return speed * (JUMP_AIR + react);
+}
+function rightmostEdge(){
+  let e = -Infinity;
+  for(const o of obstacles) e = Math.max(e, o.x + o.w);
+  return e;
+}
+function pickPattern(){
+  const d = difficulty();
+  // weights drift from lone cacti toward doubles, triples and flyers as d rises
+  const weights = [
+    ["cactusS", 30 - 16*d],
+    ["cactusT", 18],
+    ["double",  12 + 14*d],
+    ["triple",  Math.max(0, d-0.5)*22],   // only appears past mid-game, then grows
+    ["rock",    14 - 6*d],
+    ["flyer",   14 + 10*d]
+  ];
+  let tot = 0; for(const w of weights) tot += w[1];
+  let r = Math.random()*tot;
+  for(const w of weights){ if((r -= w[1]) <= 0) return w[0]; }
+  return "cactusS";
+}
+function spawnObstacle(){
+  const edge = rightmostEdge();
+  let x = W + 80;
+  if(edge > -Infinity) x = Math.max(x, edge + minGapPx());
+  const kind = pickPattern();
+  const cw = CACTUS_S[0].length*PX, ch = CACTUS_S.length*PX;
+  if(kind==="cactusS") obstacles.push({kind:"cactusS", x, w:cw, h:ch});
+  else if(kind==="cactusT") obstacles.push({kind:"cactusT", x, w:CACTUS_T[0].length*PX, h:CACTUS_T.length*PX});
+  else if(kind==="double"){
+    obstacles.push({kind:"cactusS", x, w:cw, h:ch});
+    obstacles.push({kind:"cactusS", x:x+cw+6, w:cw, h:ch});
+  }
+  else if(kind==="triple"){
+    for(let i=0;i<3;i++) obstacles.push({kind:"cactusS", x:x+i*(cw+6), w:cw, h:ch});
+  }
+  else if(kind==="rock") obstacles.push({kind:"rock", x, w:ROCK[0].length*PX, h:ROCK.length*PX});
+  else {
+    // flyers close in at +60 px/s, so pad the gap by how much they'll gain on the pack ahead
+    if(edge > -Infinity){
+      const closing = 60 * ((x - dino.x) / speed);
+      x = Math.max(x, edge + minGapPx() + closing);
+    }
+    const high = Math.random()<0.5;
+    obstacles.push({kind:"flyer", x, w:FLYER_A[0].length*PX, h:FLYER_A.length*PX,
+      fy: high ? GROUND_Y-124 : GROUND_Y-68, bob:Math.random()*6});
+  }
+  // opposite rule for coins: sweep away any coin now sitting in an obstacle's zone
+  coins = coins.filter(c => !coinBlocked(c.x, c.y));
+}
+function coinBlocked(x, y){
+  for(const o of obstacles){
+    const m = o.kind==="flyer" ? 140 : 30;   // flyers drift, so keep a wider berth
+    if(x > o.x - m && x < o.x + o.w + m){
+      if(o.kind==="flyer"){
+        if(Math.abs(y - (o.fy + o.h/2)) < 70) return true;
+      } else if(y > GROUND_Y - o.h - 26) return true; // allow coins clearly above short obstacles
+    }
+  }
+  return false;
+}
+function spawnCoins(){
+  const n = 4 + (Math.random()*4|0);
+  const arc = Math.random() < 0.5;
+  const baseY = arc ? GROUND_Y - 90 : GROUND_Y - 34;
+  for(let i=0;i<n;i++){
+    const y = arc ? baseY - Math.sin((i/(n-1))*Math.PI)*46 : baseY;
+    const x = W+60 + i*40;
+    if(!coinBlocked(x, y)) coins.push({x, y, spin:Math.random()*6, got:false, gold:Math.random()<0.08});
+  }
+}
+function addFloat(x, y, txt, c){ floats.push({x, y, txt, c, life:1}); }
+ 
+/* ---------------- particles ---------------- */
+function puff(n){
+  for(let i=0;i<n;i++)
+    parts.push({x:dino.x+8+Math.random()*20, y:GROUND_Y-2, vx:-60-Math.random()*90, vy:-20-Math.random()*50, life:.5, c:"#c9a06a", s:3+Math.random()*3});
+}
+function trailEmit(dt){
+  const tr = trail();
+  if(tr.kind==="none") return;
+  if(tr.kind==="dust" && !dino.onGround) return;
+  trailEmit.acc = (trailEmit.acc||0) + dt;
+  const rate = tr.kind==="dust" ? .05 : .025;
+  while(trailEmit.acc > rate){
+    trailEmit.acc -= rate;
+    const y = dino.ducking ? dino.y-12 : dino.y-20;
+    let col = tr.color;
+    if(tr.kind==="rainbow") col = "hsl(" + ((t*400)%360) + ",95%,60%)";
+    parts.push({
+      x: dino.x + 4, y: y + (Math.random()-.5)*18,
+      vx: -speed*.55 + (Math.random()-.5)*40,
+      vy: tr.kind==="fire" ? -30-Math.random()*60 : (Math.random()-.5)*50,
+      life: tr.kind==="dust" ? .45 : .6,
+      c: col, s: tr.kind==="dust" ? 4+Math.random()*4 : 3+Math.random()*2
+    });
+  }
+}
+ 
+/* ---------------- update ---------------- */
+function update(dt){
+  t += dt;
+  runStats.secs += dt;
+  speed += dt * 7.5;
+  dist += speed*dt;
+  score = Math.floor(dist/10);
+  gridOff = (gridOff + speed*dt) % 64;
+  dino.animT += dt * (speed/55);
+ 
+  if(Math.floor(score/500) > milestone){ milestone = Math.floor(score/500); sfx.milestone(); }
+ 
+  // physics
+  if(!dino.onGround){
+    dino.vy += 2100*dt;
+    dino.y += dino.vy*dt;
+    if(dino.y >= GROUND_Y){
+      dino.y = GROUND_Y; dino.vy = 0; dino.onGround = true;
+      jumpsLeft = owns("pw_dbl")?2:1;
+      puff(5);
+    }
+  }
+ 
+  // spawns
+  spawnT -= dt;
+  if(spawnT <= 0){
+    spawnObstacle();
+    const d = difficulty();
+    const base = 1.45 - 0.85*d;   // gap between spawns: 1.45s early -> 0.60s late
+    const jit  = 0.70 - 0.45*d;   // jitter tightens too, so spacing gets steadier/denser
+    spawnT = base + Math.random()*jit;
+  }
+  coinT -= dt;
+  if(coinT <= 0){ spawnCoins(); coinT = 2.2 + Math.random()*2.4; }
+ 
+  // move obstacles
+  for(const o of obstacles){
+    o.x -= speed*dt;
+    if(o.kind==="flyer") o.x -= 60*dt;
+  }
+  obstacles = obstacles.filter(o=>o.x > -120);
+  flyFrame = Math.floor(t*7)%2;
+ 
+  // coins
+  const magnet = owns("pw_magnet");
+  for(const c of coins){
+    c.x -= speed*dt; c.spin += dt*9;
+    if(magnet && !c.got){
+      const dx = (dino.x+28)-c.x, dy = (dino.y-30)-c.y, d2 = dx*dx+dy*dy;
+      if(d2 < 130*130){ const d=Math.sqrt(d2)||1; c.x += (dx/d)*520*dt; c.y += (dy/d)*520*dt; }
+    }
+  }
+  coins = coins.filter(c=>c.x > -40 && !c.got);
+ 
+  // dino hitbox
+  const hb = dino.ducking
+    ? {x:dino.x+8, y:dino.y-34, w:70, h:32}
+    : {x:dino.x+12, y:dino.y-62, w:40, h:60};
+ 
+  // collisions + near-miss tracking
+  for(const o of obstacles){
+    let ox=o.x+4, oy, ow=o.w-8, oh=o.h-6;
+    if(o.kind==="flyer"){ oy = o.fy + Math.sin(t*5+o.bob)*6 + 6; oh = o.h-12; }
+    else oy = GROUND_Y - o.h + 4;
+    if(hb.x < ox+ow && hb.x+hb.w > ox && hb.y < oy+oh && hb.y+hb.h > oy){ die(); return; }
+    if(hb.x < ox+ow && hb.x+hb.w > ox){
+      const above = oy - (hb.y+hb.h);   // cleared over the top
+      const below = hb.y - (oy+oh);     // ducked under
+      if((above>=0 && above<14) || (below>=0 && below<14)) o.close = true;
+    }
+    if(!o.passed && ox+ow < hb.x){
+      o.passed = true;
+      if(o.close){
+        runStats.near++; runCoins += 2;
+        addFloat(dino.x+52, dino.y-88, "CLOSE! +2", "#29e0ff");
+        beep(1500,.07,"square",.05);
+      }
+    }
+  }
+  for(const c of coins){
+    if(!c.got && Math.abs(c.x-(hb.x+hb.w/2)) < 34 && Math.abs(c.y-(hb.y+hb.h/2)) < 44){
+      c.got = true;
+      const v = c.gold ? 5 : 1;
+      runCoins += v; sfx.coin();
+      if(c.gold) addFloat(c.x, c.y-16, "+5", "#fff3c2");
+      for(let i=0;i<7;i++) parts.push({x:c.x,y:c.y,vx:(Math.random()-.5)*220,vy:(Math.random()-.8)*220,life:.4,c:c.gold?"#ffffff":"#ffd24a",s:3});
+    }
+  }
+ 
+  trailEmit(dt);
+ 
+  // particles
+  for(const p of parts){ p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=300*dt; p.life-=dt; }
+  parts = parts.filter(p=>p.life>0);
+  if(parts.length>320) parts.splice(0, parts.length-320);
+  for(const f of floats){ f.y -= 44*dt; f.life -= dt*1.1; }
+  floats = floats.filter(f=>f.life>0);
+ 
+  // deco scroll
+  for(const d of decos){ d.x -= speed*dt*0.18; if(d.x < -240) { d.x += W + 380; d.seed = Math.random(); } }
+ 
+  // ambient
+  const th = theme();
+  for(const a of ambient){
+    if(th.ambient==="snow"){ a.y += (20+a.v*30)*dt; a.x -= (10+a.v*20)*dt; if(a.y>H){a.y=-4; a.x=Math.random()*W;} }
+    else if(th.ambient==="embers"){ a.y -= (26+a.v*44)*dt; a.x -= (14+a.v*18)*dt; if(a.y<HORIZON_Y*0.4){a.y=H; a.x=Math.random()*W;} }
+    else if(th.ambient==="glyphs"){ a.y += (60+a.v*120)*dt; if(a.y>H){a.y=-10; a.x=Math.random()*W;} }
+    if(a.x<0) a.x += W;
+  }
+ 
+  if(shake>0) shake = Math.max(0, shake - dt*40);
+}
+ 
+/* ---------------- render ---------------- */
+function render(){
+  const th = theme();
+  ctx.save();
+  if(shake>0) ctx.translate((Math.random()-.5)*shake, (Math.random()-.5)*shake);
+  // subtle camera tilt for the 2.5D feel
+  ctx.translate(W/2, H/2); ctx.rotate(-0.012); ctx.translate(-W/2, -H/2);
+ 
+  // sky
+  const sky = ctx.createLinearGradient(0,0,0,HORIZON_Y+30);
+  sky.addColorStop(0, th.skyTop); sky.addColorStop(1, th.skyBot);
+  ctx.fillStyle = sky; ctx.fillRect(-20,-20,W+40,HORIZON_Y+50);
+ 
+  // ambient sky particles
+  ctx.save();
+  for(const a of ambient){
+    if(th.ambient==="stars"){ if(a.y<HORIZON_Y){ ctx.globalAlpha = .3 + .7*Math.abs(Math.sin(t*a.v+a.s*9)); ctx.fillStyle="#fff"; ctx.fillRect(a.x, a.y*0.9, a.s>.86?3:2, a.s>.86?3:2);} }
+    else if(th.ambient==="snow"){ ctx.globalAlpha=.8; ctx.fillStyle="#eaf6ff"; ctx.fillRect(a.x,a.y,3,3); }
+    else if(th.ambient==="embers"){ ctx.globalAlpha=.7; ctx.fillStyle = a.s>.5?"#ff9c54":"#ff4d00"; ctx.fillRect(a.x,a.y,3,3); }
+    else if(th.ambient==="glyphs"){ ctx.globalAlpha=.5; ctx.fillStyle="#00ff66"; ctx.font="10px monospace"; ctx.fillText(String.fromCharCode(0x30A0 + ((a.s*90)|0)), a.x, a.y); }
+  }
+  ctx.restore();
+ 
+  // aurora for arctic
+  if(save.eq.theme==="theme_arctic"){
+    ctx.save(); ctx.globalAlpha=.16;
+    for(let b=0;b<3;b++){
+      ctx.fillStyle = b===1 ? "#7dffca" : "#29e0ff";
+      ctx.beginPath();
+      for(let x=0;x<=W;x+=20){
+        const y = 40 + b*26 + Math.sin(x/90 + t*.7 + b)*18;
+        if(x===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      for(let x=W;x>=0;x-=20){
+        const y = 40 + b*26 + Math.sin(x/90 + t*.7 + b)*18 + 22;
+        ctx.lineTo(x,y);
+      }
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+ 
+  // sun / moon
+  const sunX = W*0.72, sunY = HORIZON_Y-58, sunR = 46;
+  ctx.save();
+  ctx.shadowColor = th.sun; ctx.shadowBlur = 30;
+  ctx.fillStyle = th.sun;
+  ctx.beginPath(); ctx.arc(sunX, sunY, sunR, 0, 7); ctx.fill();
+  ctx.restore();
+  if(th.sunStripe){
+    ctx.fillStyle = th.skyBot;
+    for(let i=0;i<5;i++) ctx.fillRect(sunX-sunR-4, sunY + i*9, sunR*2+8, 3+i);
+  }
+  if(th.moon){
+    ctx.fillStyle = th.skyTop; ctx.beginPath(); ctx.arc(sunX+16, sunY-8, sunR*0.8, 0, 7); ctx.fill();
+  }
+ 
+  // far decorations
+  ctx.save();
+  for(const d of decos){
+    const bx = d.x, by = HORIZON_Y+2;
+    if(th.deco==="mesa"){
+      ctx.fillStyle = "rgba(90,40,70,.75)";
+      ctx.fillRect(bx, by-40-d.seed*24, 90+d.seed*60, 40+d.seed*24);
+      ctx.fillRect(bx+16, by-56-d.seed*24, 40, 16);
+    } else if(th.deco==="peaks"){
+      ctx.fillStyle = "rgba(20,8,50,.9)";
+      ctx.beginPath(); ctx.moveTo(bx-20, by); ctx.lineTo(bx+55, by-70-d.seed*40); ctx.lineTo(bx+130, by); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "rgba(255,45,149,.7)"; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(bx-20, by); ctx.lineTo(bx+55, by-70-d.seed*40); ctx.lineTo(bx+130, by); ctx.stroke();
+    } else if(th.deco==="berg"){
+      ctx.fillStyle = "rgba(200,230,250,.5)";
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx+30, by-34-d.seed*26); ctx.lineTo(bx+52, by-18); ctx.lineTo(bx+80, by-44-d.seed*20); ctx.lineTo(bx+110, by); ctx.closePath(); ctx.fill();
+    } else if(th.deco==="volcano"){
+      ctx.fillStyle = "rgba(30,8,8,.95)";
+      ctx.beginPath(); ctx.moveTo(bx-10, by); ctx.lineTo(bx+45, by-64-d.seed*30); ctx.lineTo(bx+62, by-64-d.seed*30); ctx.lineTo(bx+120, by); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = "rgba(255,77,0,.85)";
+      ctx.fillRect(bx+46, by-68-d.seed*30, 14, 5);
+    }
+  }
+  ctx.restore();
+ 
+  // horizon glow line
+  ctx.fillStyle = th.horizon;
+  ctx.save(); ctx.shadowColor = th.horizon; ctx.shadowBlur = 12;
+  ctx.fillRect(-20, HORIZON_Y, W+40, 3);
+  ctx.restore();
+ 
+  // ground plane
+  const gg = ctx.createLinearGradient(0,HORIZON_Y,0,H);
+  gg.addColorStop(0, th.groundHi); gg.addColorStop(1, th.ground);
+  ctx.fillStyle = gg; ctx.fillRect(-20, HORIZON_Y+2, W+40, H-HORIZON_Y+20);
+ 
+  // perspective grid (the tilted-camera floor)
+  ctx.strokeStyle = th.grid; ctx.lineWidth = th.wire ? 1.5 : 2;
+  const vpx = W*0.5, vpy = HORIZON_Y - 40;
+  ctx.beginPath();
+  for(let i=-10;i<=10;i++){
+    const bx = W/2 + i*95;
+    ctx.moveTo(vpx + (bx-vpx)*0.14, HORIZON_Y+3);
+    ctx.lineTo(bx + (bx-vpx)*0.5, H+20);
+  }
+  ctx.stroke();
+  // horizontal lines rushing toward camera
+  for(let i=0;i<9;i++){
+    let z = ((i*64 + gridOff) % 576) / 576;   // 0 far -> 1 near
+    z = z*z;
+    const y = HORIZON_Y + 4 + z*(H-HORIZON_Y+16);
+    ctx.globalAlpha = 0.25 + z*0.75;
+    ctx.beginPath(); ctx.moveTo(-20,y); ctx.lineTo(W+20,y); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+ 
+  // run lane strip
+  ctx.fillStyle = "rgba(0,0,0,.18)";
+  ctx.fillRect(-20, GROUND_Y+2, W+40, 10);
+ 
+  // coins
+  for(const c of coins){
+    const sq = Math.cos(c.spin);
+    const rw = Math.max(2, Math.abs(sq)*10);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.fillStyle = "#8f6510";
+    ctx.beginPath(); ctx.ellipse(3,-3,rw,11,0,0,7); ctx.fill();
+    ctx.fillStyle = sq>0 ? "#ffd24a" : "#d69a1e";
+    ctx.beginPath(); ctx.ellipse(0,0,rw,11,0,0,7); ctx.fill();
+    if(Math.abs(sq)>.45){
+      ctx.fillStyle = "#fff3c2";
+      ctx.fillRect(-2,-6,3,4);
+      ctx.fillStyle = sq>0 ? "#d69a1e" : "#8f6510";
+      ctx.fillRect(-2,-3,4,7);
+    }
+    if(c.gold){
+      ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(0,0,rw+4,15,0,0,7); ctx.stroke();
+    }
+    ctx.restore();
+  }
+ 
+  // obstacles
+  const obsPal = save.eq.theme==="theme_matrix"
+    ? {b:"#00d957", d:"#008f38", ext:"#003d18", w:"#eaffea", k:"#003d18", l:"#7dffb0"}
+    : save.eq.theme==="theme_arctic"
+      ? {b:"#7fc4e8", d:"#4d88b0", ext:"#274a63", w:"#ffffff", k:"#123", l:"#d0ecfa"}
+      : save.eq.theme==="theme_volcano"
+        ? {b:"#5a2f24", d:"#c2542a", ext:"#26120c", w:"#ffd24a", k:"#111", l:"#8f5a3c"}
+        : {b:"#3f9e4d", d:"#2a6e36", ext:"#173d1e", w:"#ffffff", k:"#111", l:"#7fd489"};
+  for(const o of obstacles){
+    if(o.kind==="cactusS") drawMap(CACTUS_S, o.x, GROUND_Y-o.h, obsPal);
+    else if(o.kind==="cactusT") drawMap(CACTUS_T, o.x, GROUND_Y-o.h, obsPal);
+    else if(o.kind==="rock") drawMap(ROCK, o.x, GROUND_Y-o.h, {b:"#8a8a9e", d:"#5c5c70", ext:"#33333f"});
+    else {
+      const fy = o.fy + Math.sin(t*5+o.bob)*6;
+      drawMap(flyFrame? FLYER_B: FLYER_A, o.x, fy, {b:"#b06ae0", d:"#7a3aa8", ext:"#3d1c57", w:"#ffd24a", k:"#111", l:"#d0a0f0"});
+    }
+  }
+ 
+  // particles (behind dino half)
+  for(const p of parts){
+    ctx.globalAlpha = Math.max(0, p.life*2);
+    ctx.fillStyle = p.c;
+    ctx.fillRect(p.x, p.y, p.s, p.s);
+  }
+  ctx.globalAlpha = 1;
+ 
+  // floating bonus texts
+  ctx.font = "900 13px 'Courier New', monospace";
+  ctx.textBaseline = "alphabetic";
+  for(const f of floats){
+    ctx.globalAlpha = Math.max(0, f.life);
+    ctx.fillStyle = f.c;
+    ctx.fillText(f.txt, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+ 
+  // dino
+  const sk = skin();
+  let pal = sk.pal;
+  if(sk.shimmer){
+    const ph = Math.sin(t*6)*.5+.5;
+    pal = Object.assign({}, sk.pal, { b: ph>.6 ? "#ffe38f" : sk.pal.b });
+  }
+  const glow = sk.glow || (shieldUp ? "rgba(41,224,255,.9)" : null);
+  if(mode==="play" || mode==="pause" || mode==="dead"){
+    if(dino.ducking){
+      drawMap(DINO_DUCK, dino.x-8, dino.y - DINO_DUCK.length*PX, pal, PX, glow);
+    } else {
+      const legs = !dino.onGround ? LEGS_AIR : (Math.floor(dino.animT)%2 ? LEGS_A : LEGS_B);
+      drawMap(DINO_BASE.concat(legs), dino.x, dino.y - (DINO_BASE.length+3)*PX, pal, PX, glow);
+    }
+    if(shieldUp){
+      ctx.save(); ctx.strokeStyle="rgba(41,224,255,.5)"; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(dino.x+30, dino.y-34, 46+Math.sin(t*6)*3, 0, 7); ctx.stroke(); ctx.restore();
+    }
+  } else {
+    // idle mascot on title behind panel
+    drawMap(DINO_BASE.concat(LEGS_A), dino.x, GROUND_Y-(DINO_BASE.length+3)*PX, pal, PX, glow);
+  }
+ 
+  ctx.restore(); // undo tilt/shake
+ 
+  // HUD (drawn straight, like a cabinet overlay)
+  if(mode==="play" || mode==="pause"){
+    ctx.font = "900 17px 'Courier New', monospace";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "rgba(0,0,0,.35)";
+    ctx.fillRect(0,0,W,34);
+    ctx.fillStyle = "#f2ead7";
+    ctx.fillText("SCORE " + String(score).padStart(6,"0"), 16, 9);
+    ctx.fillStyle = "#9d8ec4";
+    ctx.fillText("HI " + String(Math.max(save.hi, score)).padStart(6,"0"), 200, 9);
+    // coin counter
+    ctx.fillStyle = "#ffd24a";
+    ctx.beginPath(); ctx.arc(W-118, 17, 8, 0, 7); ctx.fill();
+    ctx.fillStyle = "#8f6510";
+    ctx.fillRect(W-121, 12, 3, 10);
+    ctx.fillStyle = "#ffd24a";
+    ctx.fillText("x " + runCoins, W-100, 9);
+    // speed pips
+    const pips = Math.min(10, Math.floor((speed-340)/60));
+    for(let i=0;i<10;i++){
+      ctx.fillStyle = i<pips ? "#ff2d95" : "rgba(255,255,255,.15)";
+      ctx.fillRect(W-118 - 160 + i*11, 12, 7, 10);
+    }
+    if(memoryOnly && t%6<3){
+      ctx.fillStyle="rgba(255,77,77,.8)"; ctx.font="10px monospace";
+      ctx.fillText("SESSION ONLY: PROGRESS WON'T SAVE", 16, H-16);
+    }
+  }
+}
+ 
+/* ---------------- records panel (daily / achievements / stats) ---------------- */
+let recTab = "daily";
+function openRecords(tab){
+  recTab = tab || "daily";
+  ensureDaily();
+  mode = "records"; show("recordsPanel");
+  document.querySelectorAll(".rtab").forEach(b=>b.classList.toggle("active", b.dataset.rtab===recTab));
+  buildRecords();
+}
+document.querySelectorAll(".rtab").forEach(b=>{
+  b.onclick = ()=>{ sfx.click(); recTab = b.dataset.rtab;
+    document.querySelectorAll(".rtab").forEach(x=>x.classList.toggle("active", x===b));
+    buildRecords(); };
+});
+$("btnDaily").onclick = ()=>openRecords("daily");
+$("btnAwards").onclick = ()=>openRecords("ach");
+$("btnCloseRec").onclick = ()=>{ sfx.click(); mode="title"; show("titlePanel"); refreshMetaUI(); };
+ 
+function chLabel(c){ const tpl = CH_POOL.find(t=>t.id===c.id); return tpl ? tpl.lbl(c.goal) : "???"; }
+function buildRecords(){
+  refreshMetaUI();
+  const body = $("recBody"); body.innerHTML = "";
+  if(recTab==="daily"){
+    ensureDaily();
+    const claim = loginClaimable();
+    const nextStreak = (save.lastClaim === dateStrOffset(-1)) ? save.streak+1 : 1;
+    const nextAmt = LOGIN_REWARDS[Math.min(nextStreak,7)-1];
+    const lc = document.createElement("div"); lc.className = "dcard" + (claim?"":" done");
+    lc.innerHTML = '<div class="grow"><div class="nm">&#9728; Daily login</div>' +
+      '<div class="desc">Streak: '+save.streak+' day'+(save.streak===1?"":"s")+'. Rewards climb through day 7, miss a day and it resets.</div></div>';
+    const b = document.createElement("button");
+    b.style.width="auto"; b.style.padding="8px 14px";
+    if(claim){ b.className="buy"; b.innerHTML="CLAIM +"+nextAmt+" &#9679;"; b.onclick=()=>{ claimLogin(); buildRecords(); }; }
+    else { b.className="buy eq"; b.textContent="CLAIMED"; }
+    lc.appendChild(b); body.appendChild(lc);
+    for(const c of save.daily.ch){
+      const pct = Math.min(100, Math.round(c.prog/c.goal*100));
+      const d = document.createElement("div"); d.className = "dcard" + (c.done?" done":"");
+      d.innerHTML = '<div class="grow"><div class="nm">'+chLabel(c)+'</div>' +
+        '<div class="pbar"><div class="pfill" style="width:'+pct+'%"></div></div>' +
+        '<div class="desc" style="margin-top:3px">'+c.prog+' / '+c.goal+'</div></div>' +
+        '<div class="pr">'+(c.done ? "&#10004; DONE" : "+"+c.reward+" &#9679;")+'</div>';
+      body.appendChild(d);
+    }
+    const note = document.createElement("div");
+    note.className = "desc"; note.style.textAlign="center"; note.style.color="#b9a8d8"; note.style.fontSize="10px";
+    note.textContent = "Fresh challenges every day. Rewards collect automatically when a run ends.";
+    body.appendChild(note);
+  } else if(recTab==="ach"){
+    for(const id in ACH){
+      const a = ACH[id], un = save.ach.includes(id);
+      const d = document.createElement("div"); d.className = "dcard ach" + (un?" unlocked":"");
+      d.innerHTML = '<div style="font-size:20px; color:var(--gold);">'+(un?"&#9733;":"&#9734;")+'</div>' +
+        '<div class="grow"><div class="nm">'+a.n+'</div><div class="desc">'+a.d+'</div></div>' +
+        '<div class="pr">'+(un ? "&#10004;" : "+"+a.r+" &#9679;")+'</div>';
+      body.appendChild(d);
+    }
+  } else {
+    const st = save.stats;
+    const rows = [
+      ["Runs", st.runs], ["Hi-score", save.hi], ["Lifetime coins", st.coinsAll],
+      ["Distance", st.distAll + " m"], ["Jumps", st.jumps], ["Ducks", st.ducks],
+      ["Near misses", st.near], ["Shield saves", st.shieldSaves], ["Crates opened", st.crates],
+      ["Best coin run", st.bestCoinsRun], ["Login streak", save.streak + " days"],
+      ["Achievements", save.ach.length + " / " + Object.keys(ACH).length]
+    ];
+    for(const r of rows){
+      const d = document.createElement("div"); d.className = "statline";
+      d.innerHTML = "<span>"+r[0]+"</span><b>"+r[1]+"</b>";
+      body.appendChild(d);
+    }
+  }
+}
+ 
+/* ---------------- loop ---------------- */
+function frame(now){
+  const dt = Math.min(0.033, (now-last)/1000 || 0.016);
+  last = now;
+  if(mode==="play") update(dt);
+  else t += dt*0.4; // slow idle time for menus
+  render();
+  requestAnimationFrame(frame);
+}
+loadSave().then(()=>{
+  ensureDaily();
+  refreshMetaUI();
+  if(loginClaimable()) queueToast("&#9728; DAILY REWARD READY!");
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
+ 
+
+Your previous message wasn't sent. You can try again.
+
