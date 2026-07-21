@@ -1,110 +1,3 @@
-Claude finished the response
-
-HTML only, make a dino game, fully fleshed out, skins, marketplace, 2.5d (rendered in 3d, but camera angle is slightly tilted from head on, coins, backgrounds, themes, more). Retro look.
-Orchestrating high score display logic with dynamic rendering
-
-Here's DINO DASH: TURBO '86, a single HTML file, no dependencies. What's inside:
-
-The game. Pixel-art T-rex runner with jump, duck, and fast-fall, ramping speed, and four obstacle types (small/tall/double cacti, rocks, and pterodactyls at two heights, low ones must be ducked). The 2.5D look comes from a slightly rotated camera, a perspective floor grid rushing toward you, and every sprite extruded with a dark depth face so cacti and the dino read as voxel-ish 3D blocks.
-
-Economy and marketplace. Coins spawn in lines and arcs, bank on every run, and the shop has four tabs: 8 skins (including glowing Neon Volt, Void Walker, and shimmering 24-Karat), 5 world themes (Desert Dusk, Synthwave, Arctic Night with aurora, Volcano Rim with embers, Mainframe with digital rain), 5 trails, and 3 permanent power-ups (Double Jump, Coin Magnet, Bone Shield). Each item has a live-rendered preview canvas, and progress persists between sessions where supported (it falls back to session-only with an on-screen warning otherwise).
-
-Retro dressing. Arcade cabinet marquee, CRT scanlines, vignette, flicker, chip-synth sound effects (M to mute), screen shake on hit, milestone jingles every 500 points, and theme-tinted obstacles so the Mainframe world goes full green wireframe.
-
-Controls: Space/↑ jump, ↓ duck, P pause, tap the lower screen to duck on mobile. If you want anything expanded, like a mystery crate, daily challenges, or more skins, just say the word.
-Dino dash
-Code · HTML 
-
-add some logic to the generation so nothing is impossible. Brainstorm first, don't make it
-Examined fairness constraints for balanced, playable level generation
-
-Good call, right now the spawner is pure RNG with a shrinking timer, so a few nasty seeds can absolutely produce unwinnable moments. Here's how I'd think about it before touching code.
-
-Where impossibility actually comes from
-
-    Gap too short between obstacles. The real constraint isn't pixels, it's time. The player needs (reaction time + full jump duration) between the moment they land from clearing obstacle A and the moment they must be airborne for obstacle B. Since speed ramps up, a fixed pixel gap that's fine at 340 px/s becomes lethal at 800 px/s. The fix is to compute minimum gap in seconds of travel, then convert to pixels using current speed: minGap = speed * (jumpAirtime + reactionBuffer).
-    Contradictory inputs back to back. A low flyer (must duck) immediately after a tall cactus (must jump) is the classic trap: you're still airborne from the jump when the duck window arrives. Same for the reverse. So the generator needs to know each obstacle's required action (JUMP, DUCK, or EITHER) and enforce a larger gap whenever consecutive obstacles demand different actions, roughly jump airtime plus duck transition time plus reaction slack.
-    Flyer drift desync. Flyers move 60 px/s faster than ground obstacles, so a flyer spawned "safely" behind a cactus can catch up and overlap it mid-screen, creating a stacked wall. Options: spawn flyers only when the trailing gap accounts for their closing speed over the full crossing time, or simpler, cap flyer speed bonus and forbid a flyer from spawning within a window around any ground obstacle's projected path.
-    The double-cactus plus timer edge case. Double cacti are spawned as two entries but the spawn timer doesn't know the pattern is wider, so the next roll can land right on its heels. The generator should treat a pattern as one unit with a total width, and start the gap clock from its trailing edge.
-
-Approaches, from lightweight to fancy
-
-    Validator/retry: keep the current random rolls, but before committing a spawn, simulate "can an idealized player clear this given the previous obstacle, current speed, and required actions?" If not, delay or reroll. Minimal code change, keeps the organic feel.
-    Pattern library: replace raw rolls with hand-authored patterns (single, double, cactus-then-coins, flyer-high, etc.), each tagged with difficulty and required action, then pick patterns whose entry requirements are compatible with the previous pattern's exit state. This is what endless runners like Jetpack Joyride do. More predictable to balance, slightly less chaotic.
-    Token/budget system: the game accrues "difficulty budget" over time; expensive combos (tight gaps, mixed actions) can only spawn when the budget affords them and always followed by a guaranteed breather. Gives you natural pacing waves, tension then relief.
-
-My recommendation: validator plus a couple of pattern rules. Concretely, compute jump airtime from the actual physics constants (about 0.72s with vy 760 and gravity 2100) rather than hardcoding, add a reaction buffer (~0.25s, shrinking slightly at high speed to keep difficulty), enforce action-transition gaps, treat multi-part spawns as one unit, fix the flyer closing-speed check, and also validate coins, so coin arcs never lure you into a jump that lands on a cactus, and never spawn inside an obstacle. Optionally add a "guaranteed rest" every N obstacles so the game breathes.
-
-One design question worth deciding: should double jump ownership loosen the constraints (harder combos become legal once you own it), or should generation always assume a base kit so power-ups stay pure advantage? I'd lean the latter, it keeps the shop items feel-good rather than mandatory.
-
-Want me to implement the validator approach with those tweaks?
-
-just do the gap. Add coins to the logic too, but opposite.
-Architected opposing spawn logic for obstacles and coins with collision filtering
-
-Done. Two additions, both minimal:
-
-Obstacle gap. Every spawn now checks the trailing edge of the rightmost obstacle on screen and pushes itself out to at least speed × (jump airtime + reaction buffer) pixels behind it. Airtime is derived from the actual physics constants (~0.72s), so if you ever tweak gravity or jump strength the gap adapts automatically. The buffer shrinks slightly at high speed so it still gets harder, just never unfair. Double cacti are covered for free since the trailing-edge scan sees both halves, and flyers get extra padding to account for the 60 px/s they gain on the pack ahead of them.
-
-Coins, opposite rule. Instead of being kept apart, coins are kept out: a coin only spawns if it isn't inside any obstacle's zone (with a wider berth around drifting flyers, and an exception for coins clearly above short obstacles, so arcs over rocks still work). And since obstacles can spawn after coins, each obstacle spawn also sweeps away any existing coin that just became blocked. No more coins baiting you into a cactus.
-Dino dash
-Code · HTML 
-
-add difficulty progression, where the obstacles get more concentrated
-Architected difficulty scaling system to progressively tighten obstacle spacing
-
-The user wants obstacles to become more densely packed as the game progresses. I'm looking at how the current system works—speed increases over time, which shrinks the spawn interval and enforces a minimum gap between obstacles. The min-gap creates a hard floor that prevents obstacles from getting too close together, but I need to think through how this interacts with the speed ramp to create the concentration effect the user is asking for.
-
-The key insight is that as difficulty rises, the spacing should tighten toward that fairness floor without ever violating it. So I'm planning to introduce a difficulty factor that grows with distance or score, which can reduce the spawn timer interval and tighten the slack above the minimum gap, making obstacles cluster closer together while respecting the safety boundary. I might also use this factor to increase the frequency of harder patterns like doubles or flyers as the game gets more intense.
-
-The tricky part is calibrating the reaction buffer—it's the fairness margin that keeps the game clearable. I need to shrink it with difficulty but maintain a hard minimum reaction time (around 0.18 seconds) so the gap never becomes unfairly tight. Since jump airtime is fixed at 0.72 seconds, the real constraint is the time needed to land and re-jump after clearing one obstacle before the next arrives.
-
-I'm defining difficulty as a clean ramp from 0 to 1 over the first ~3000 score, then letting it creep slightly higher. With that, I can scale the reaction buffer down from 0.32 seconds at easy difficulty to 0.16 seconds at hard, and also adjust the spawn timer to tighten the obstacle clusters as the game gets harder.
-
-At higher difficulties, I'll shift the pattern probabilities toward more doubles and flyers while reducing lone small cacti with big gaps, and potentially add triple cacti at the extreme end. The key is creating bursts—clusters of 2-3 obstacles spawned close together with fair spacing, followed by a longer breather—so the obstacles feel genuinely concentrated rather than just faster.
-
-I want to keep this focused and minimal: a difficulty function that scales a few knobs (base interval, jitter, spawn rate, pattern mix) rather than overhauling the system. Let me check the current spawn code to see where to make these edits.
-
-Examining the spawn logic... So as difficulty climbs, the minimum gap shrinks, which forces obstacles to pack tighter—that's the compounding effect I want. For the spawn timer, I'll scale both the base interval and the jitter amount with difficulty, lerping the interval down from 1.4 to 0.5 seconds and the jitter from 0.7 to 0.25, while keeping the speed-based adjustment in the mix too.
-
-I should also layer in pattern variety at higher difficulties—more doubles and flyers, then introduce triples when things get really hard. The minGap floor ensures each pair is individually clearable, so concentration challenges come from stringing many minimal-gap jumps together in sequence, which is tough but doable.
-
-Now I'm going to write the difficulty function and refactor the pattern selection logic.
-
-I'm defining a difficulty curve that ramps smoothly from 0 to 1 using exponential decay, reaching about 0.63 at score 1400 and approaching 1 asymptotically without runaway. Then I'm adjusting the minimum gap based on difficulty — reaction time decreases as difficulty increases, making the game progressively tighter.
-
-For spawning, I'm using a timer that counts down each frame and triggers obstacle spawning when it hits zero. The spawn interval itself scales with difficulty, starting at 1.45 seconds on easy and compressing to 0.60 seconds on hard, with random jitter that also tightens as difficulty increases. In the spawn function, I'm rolling a weighted random pattern selection where the thresholds shift based on difficulty to introduce harder obstacle types more frequently at higher scores. Building the pattern picker...
-
-I'm thinking through the obstacle spacing logic — a triple cactus is about 90 pixels wide, and during a 0.72 second jump at speed 500, the player travels roughly 360 pixels horizontally, so triples are easily clearable as a single grouped obstacle. The min-gap logic needs to account for this.
-
-Now I'm refactoring spawnObstacle to use the pattern picker and ensure the rightmost edge calculation includes all parts of multi-part obstacles so the next spawn respects the full clump width. I'll also preserve the flyer closing-speed padding.
-
-Rewriting spawnObstacle... Finishing the rock obstacle case, then handling flyers with edge detection to prevent clustering, randomizing their height, and filtering out any coins that would be blocked by obstacles. I'm checking that the difficulty scaling is fair even when triple cacti appear near the boundary.
-
-The speed term got replaced with difficulty since score already accounts for speed ramping. I'm keeping the UI minimal—the existing speed pips already communicate progression, so I'll skip adding a separate difficulty indicator and just make the spawning logic changes.
-
-Updating spawning... Continuing the obstacle spawning logic... Now I'm updating the spawn timer logic to scale difficulty based on the current speed, making obstacles appear more frequently as the game gets faster.
-Done
-
-Now the spawn timer, so obstacles arrive more frequently and more consistently as difficulty climbs:
-Edited a file, ran a command, read a file
-
-Added. Progression is driven by a single difficulty() value that ramps smoothly from 0 toward 1 as your score climbs (about halfway by score 950, ~85% by 2800, never quite maxing), and it feeds three knobs:
-
-Tighter spacing. The reaction buffer inside the min-gap shrinks from 0.30s down to 0.16s as difficulty rises, so obstacles pack closer together. The jump-airtime part of the gap stays fixed, which is what guarantees every pair remains clearable no matter how concentrated things get, the fairness floor you added still holds.
-
-Faster arrivals. The spawn interval drops from ~1.45s to ~0.60s, and its random jitter narrows too, so late-game spacing isn't just shorter but steadier, fewer lulls between obstacles.
-
-Denser patterns. The pattern mix shifts over time: lone small cacti and rocks become less common while doubles and flyers grow, and triple-cactus clumps only start appearing past the mid-game, then scale up. Because those clumps are adjacent, they still clear in a single jump, they just read as concentrated walls.
-
-Net effect is a run that starts breezy and steadily crowds in on you, without ever crossing into unwinnable, since the gap logic caps the concentration.
-Dino dash
-Code · HTML 
-Want to be notified when Claude responds?
-
-
-Claude is AI and can make mistakes. Please double-check responses.
-Dino dash · HTML
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -339,7 +232,7 @@ Dino dash · HTML
       <div class="vignette"></div>
       <div class="flicker"></div>
       <div id="toast"></div>
- 
+
       <!-- TITLE -->
       <div id="titlePanel" class="panel">
         <div class="title-big">DINO DASH</div>
@@ -362,7 +255,7 @@ Dino dash · HTML
           <span class="kbd">M</span> sound &nbsp; or tap screen
         </div>
       </div>
- 
+
       <!-- GAME OVER -->
       <div id="overPanel" class="panel hidden">
         <div class="title-big" style="text-shadow:0 0 10px var(--red), 4px 4px 0 #4d0f0f;">WIPEOUT!</div>
@@ -377,7 +270,7 @@ Dino dash · HTML
           <button class="btn cyan" id="btnMenu">Menu</button>
         </div>
       </div>
- 
+
       <!-- PAUSE -->
       <div id="pausePanel" class="panel hidden">
         <div class="title-big" style="font-size:clamp(18px,4vw,32px);">PAUSED</div>
@@ -387,7 +280,7 @@ Dino dash · HTML
           <button class="btn cyan" id="btnQuit">Quit to menu</button>
         </div>
       </div>
- 
+
       <!-- SHOP -->
       <div id="shop" class="panel hidden">
         <div class="shop-head">
@@ -403,7 +296,7 @@ Dino dash · HTML
         </div>
         <div id="shopGrid"></div>
       </div>
- 
+
       <!-- RECORDS: daily rewards, challenges, achievements, stats -->
       <div id="recordsPanel" class="panel hidden" style="justify-content:flex-start;">
         <div class="shop-head">
@@ -426,7 +319,7 @@ Dino dash · HTML
     <span>&copy; 1986 PIXOSOFT</span>
   </div>
 </div>
- 
+
 <script>
 "use strict";
 /* ============================================================
@@ -436,12 +329,12 @@ const cvs = document.getElementById("game");
 const ctx = cvs.getContext("2d");
 const W = cvs.width, H = cvs.height;
 ctx.imageSmoothingEnabled = false;
- 
+
 const GROUND_Y = H - 78;        // where feet sit
 const HORIZON_Y = H * 0.52;     // horizon line
 const PX = 4;                   // pixel cell size
 const EXT = 4;                  // 2.5D extrusion offset (tilted camera depth)
- 
+
 /* ---------------- persistence ---------------- */
 const SAVE_KEY = "dinodash:save";
 let save = {
@@ -456,7 +349,7 @@ let save = {
   lastClaim: ""
 };
 let memoryOnly = false;
- 
+
 async function loadSave(){
   try{
     if(!window.storage) throw new Error("no storage");
@@ -485,7 +378,7 @@ function persist(){
     catch(e){ memoryOnly = true; }
   }, 250);
 }
- 
+
 /* ---------------- achievements ---------------- */
 const ACH = {
   a_first:   {n:"First Steps",    d:"Finish your first run.",            r:25},
@@ -528,14 +421,14 @@ function evalAchievements(){
   };
   for(const id in cond) if(cond[id]) unlockAch(id);
 }
- 
+
 /* ---------------- dailies (date-seeded, saved with the persistent save) ---------------- */
 function dateStr(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 function todayStr(){ return dateStr(new Date()); }
 function dateStrOffset(off){ const d=new Date(); d.setDate(d.getDate()+off); return dateStr(d); }
 function hashStr(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h=(h^s.charCodeAt(i))>>>0; h=Math.imul(h,16777619)>>>0; } return h>>>0; }
 function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
- 
+
 const CH_POOL = [
   {id:"c_score", type:"run", stat:"score", lbl:g=>"Score "+g+" in one run",        tiers:[1500,2500,4000]},
   {id:"c_coins", type:"run", stat:"coins", lbl:g=>"Grab "+g+" coins in one run",   tiers:[40,60,90]},
@@ -593,7 +486,7 @@ function endOfRun(){
   }
   evalAchievements();
 }
- 
+
 /* ---------------- audio (tiny chip synth) ---------------- */
 let AC = null, muted = false;
 function ac(){ if(!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } return AC; }
@@ -618,7 +511,7 @@ const sfx = {
   shield(){ beep(500,.2,"triangle",.09,300); },
   milestone(){ beep(880,.08,"square",.05); setTimeout(()=>beep(1170,.12,"square",.05),80); }
 };
- 
+
 /* ---------------- pixel sprites ---------------- */
 /* chars: b body, d dark shade, l light belly, w eye white, k pupil */
 const DINO_BASE = [
@@ -720,7 +613,7 @@ const FLYER_B = [
 "bb.....bb...",
 "b.......b..."
 ];
- 
+
 function drawMap(map, x, y, pal, scale, glow){
   // 2.5D: dark extrusion up-right first (camera tilted from head-on)
   const s = scale||PX;
@@ -743,7 +636,7 @@ function drawMap(map, x, y, pal, scale, glow){
   }
   if(glow) ctx.restore();
 }
- 
+
 /* ---------------- catalogs ---------------- */
 const SKINS = {
   skin_classic:{name:"Rex Classic", price:0,   desc:"The one that started it all.",
@@ -794,12 +687,12 @@ const POWERS = {
 };
 const CATS = { skins:SKINS, themes:THEMES, trails:TRAILS, powers:POWERS };
 const EQ_SLOT = { skins:"skin", themes:"theme", trails:"trail" };
- 
+
 const owns = id => save.owned.includes(id);
 const theme = () => THEMES[save.eq.theme] || THEMES.theme_dusk;
 const skin  = () => SKINS[save.eq.skin] || SKINS.skin_classic;
 const trail = () => TRAILS[save.eq.trail] || TRAILS.trail_none;
- 
+
 /* ---------------- game state ---------------- */
 let mode = "title"; // title | play | pause | dead | shop
 let shopFrom = "title";
@@ -809,7 +702,7 @@ let obstacles = [], coins = [], parts = [], ambient = [], decos = [], floats = [
 let dino = { x:110, y:GROUND_Y, vy:0, ducking:false, onGround:true, dead:false, animT:0 };
 let shake = 0, milestone = 0;
 let runStats = {jumps:0, ducks:0, near:0, secs:0};
- 
+
 function resetRun(){
   speed = 340; dist = 0; score = 0; runCoins = 0; gridOff = 0;
   spawnT = 1.2; coinT = 2.0; flyFrame = 0;
@@ -828,7 +721,7 @@ function seedDecos(){
   for(let i=0;i<46;i++) ambient.push({x:Math.random()*W, y:Math.random()*H, s:Math.random(), v:.4+Math.random()});
 }
 seedDecos();
- 
+
 /* ---------------- input ---------------- */
 function jump(){
   if(mode !== "play" || dino.dead) return;
@@ -870,7 +763,7 @@ cvs.addEventListener("pointerdown", e=>{
   else jump();
 });
 cvs.addEventListener("pointerup", ()=> setDuck(false));
- 
+
 /* ---------------- panels ---------------- */
 const $ = id => document.getElementById(id);
 function show(id){ ["titlePanel","overPanel","pausePanel","shop","recordsPanel"].forEach(p=>$(p).classList.add("hidden")); if(id) $(id).classList.remove("hidden"); }
@@ -931,7 +824,7 @@ $("btnCloseShop").onclick = ()=>{
   if(shopFrom==="dead"){ mode="dead"; show("overPanel"); }
   else { mode="title"; show("titlePanel"); }
 };
- 
+
 /* ---------------- shop ---------------- */
 let curTab = "skins";
 document.querySelectorAll(".tab").forEach(b=>{
@@ -940,7 +833,7 @@ document.querySelectorAll(".tab").forEach(b=>{
     buildShop(); };
 });
 function openShop(from){ shopFrom = from; mode="shop"; show("shop"); buildShop(); }
- 
+
 function buildShop(){
   refreshMetaUI();
   const grid = $("shopGrid"); grid.innerHTML = "";
@@ -1017,7 +910,7 @@ function openCrate(price){
   persist();
   buildShop();
 }
- 
+
 function drawPreview(pv, tab, id){
   const c = pv.getContext("2d");
   c.imageSmoothingEnabled = false;
@@ -1084,7 +977,7 @@ function drawMapOn(c, map, x, y, pal, s){
     }
   }
 }
- 
+
 /* ---------------- spawning ---------------- */
 const JUMP_AIR = (2*760)/2100;            // full jump airtime, from the physics constants
 function difficulty(){
@@ -1169,7 +1062,7 @@ function spawnCoins(){
   }
 }
 function addFloat(x, y, txt, c){ floats.push({x, y, txt, c, life:1}); }
- 
+
 /* ---------------- particles ---------------- */
 function puff(n){
   for(let i=0;i<n;i++)
@@ -1195,7 +1088,7 @@ function trailEmit(dt){
     });
   }
 }
- 
+
 /* ---------------- update ---------------- */
 function update(dt){
   t += dt;
@@ -1205,9 +1098,9 @@ function update(dt){
   score = Math.floor(dist/10);
   gridOff = (gridOff + speed*dt) % 64;
   dino.animT += dt * (speed/55);
- 
+
   if(Math.floor(score/500) > milestone){ milestone = Math.floor(score/500); sfx.milestone(); }
- 
+
   // physics
   if(!dino.onGround){
     dino.vy += 2100*dt;
@@ -1218,7 +1111,7 @@ function update(dt){
       puff(5);
     }
   }
- 
+
   // spawns
   spawnT -= dt;
   if(spawnT <= 0){
@@ -1230,7 +1123,7 @@ function update(dt){
   }
   coinT -= dt;
   if(coinT <= 0){ spawnCoins(); coinT = 2.2 + Math.random()*2.4; }
- 
+
   // move obstacles
   for(const o of obstacles){
     o.x -= speed*dt;
@@ -1238,7 +1131,7 @@ function update(dt){
   }
   obstacles = obstacles.filter(o=>o.x > -120);
   flyFrame = Math.floor(t*7)%2;
- 
+
   // coins
   const magnet = owns("pw_magnet");
   for(const c of coins){
@@ -1249,12 +1142,12 @@ function update(dt){
     }
   }
   coins = coins.filter(c=>c.x > -40 && !c.got);
- 
+
   // dino hitbox
   const hb = dino.ducking
     ? {x:dino.x+8, y:dino.y-34, w:70, h:32}
     : {x:dino.x+12, y:dino.y-62, w:40, h:60};
- 
+
   // collisions + near-miss tracking
   for(const o of obstacles){
     let ox=o.x+4, oy, ow=o.w-8, oh=o.h-6;
@@ -1284,19 +1177,19 @@ function update(dt){
       for(let i=0;i<7;i++) parts.push({x:c.x,y:c.y,vx:(Math.random()-.5)*220,vy:(Math.random()-.8)*220,life:.4,c:c.gold?"#ffffff":"#ffd24a",s:3});
     }
   }
- 
+
   trailEmit(dt);
- 
+
   // particles
   for(const p of parts){ p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=300*dt; p.life-=dt; }
   parts = parts.filter(p=>p.life>0);
   if(parts.length>320) parts.splice(0, parts.length-320);
   for(const f of floats){ f.y -= 44*dt; f.life -= dt*1.1; }
   floats = floats.filter(f=>f.life>0);
- 
+
   // deco scroll
   for(const d of decos){ d.x -= speed*dt*0.18; if(d.x < -240) { d.x += W + 380; d.seed = Math.random(); } }
- 
+
   // ambient
   const th = theme();
   for(const a of ambient){
@@ -1305,10 +1198,10 @@ function update(dt){
     else if(th.ambient==="glyphs"){ a.y += (60+a.v*120)*dt; if(a.y>H){a.y=-10; a.x=Math.random()*W;} }
     if(a.x<0) a.x += W;
   }
- 
+
   if(shake>0) shake = Math.max(0, shake - dt*40);
 }
- 
+
 /* ---------------- render ---------------- */
 function render(){
   const th = theme();
@@ -1316,12 +1209,12 @@ function render(){
   if(shake>0) ctx.translate((Math.random()-.5)*shake, (Math.random()-.5)*shake);
   // subtle camera tilt for the 2.5D feel
   ctx.translate(W/2, H/2); ctx.rotate(-0.012); ctx.translate(-W/2, -H/2);
- 
+
   // sky
   const sky = ctx.createLinearGradient(0,0,0,HORIZON_Y+30);
   sky.addColorStop(0, th.skyTop); sky.addColorStop(1, th.skyBot);
   ctx.fillStyle = sky; ctx.fillRect(-20,-20,W+40,HORIZON_Y+50);
- 
+
   // ambient sky particles
   ctx.save();
   for(const a of ambient){
@@ -1331,7 +1224,7 @@ function render(){
     else if(th.ambient==="glyphs"){ ctx.globalAlpha=.5; ctx.fillStyle="#00ff66"; ctx.font="10px monospace"; ctx.fillText(String.fromCharCode(0x30A0 + ((a.s*90)|0)), a.x, a.y); }
   }
   ctx.restore();
- 
+
   // aurora for arctic
   if(save.eq.theme==="theme_arctic"){
     ctx.save(); ctx.globalAlpha=.16;
@@ -1350,7 +1243,7 @@ function render(){
     }
     ctx.restore();
   }
- 
+
   // sun / moon
   const sunX = W*0.72, sunY = HORIZON_Y-58, sunR = 46;
   ctx.save();
@@ -1365,7 +1258,7 @@ function render(){
   if(th.moon){
     ctx.fillStyle = th.skyTop; ctx.beginPath(); ctx.arc(sunX+16, sunY-8, sunR*0.8, 0, 7); ctx.fill();
   }
- 
+
   // far decorations
   ctx.save();
   for(const d of decos){
@@ -1390,18 +1283,18 @@ function render(){
     }
   }
   ctx.restore();
- 
+
   // horizon glow line
   ctx.fillStyle = th.horizon;
   ctx.save(); ctx.shadowColor = th.horizon; ctx.shadowBlur = 12;
   ctx.fillRect(-20, HORIZON_Y, W+40, 3);
   ctx.restore();
- 
+
   // ground plane
   const gg = ctx.createLinearGradient(0,HORIZON_Y,0,H);
   gg.addColorStop(0, th.groundHi); gg.addColorStop(1, th.ground);
   ctx.fillStyle = gg; ctx.fillRect(-20, HORIZON_Y+2, W+40, H-HORIZON_Y+20);
- 
+
   // perspective grid (the tilted-camera floor)
   ctx.strokeStyle = th.grid; ctx.lineWidth = th.wire ? 1.5 : 2;
   const vpx = W*0.5, vpy = HORIZON_Y - 40;
@@ -1421,11 +1314,11 @@ function render(){
     ctx.beginPath(); ctx.moveTo(-20,y); ctx.lineTo(W+20,y); ctx.stroke();
   }
   ctx.globalAlpha = 1;
- 
+
   // run lane strip
   ctx.fillStyle = "rgba(0,0,0,.18)";
   ctx.fillRect(-20, GROUND_Y+2, W+40, 10);
- 
+
   // coins
   for(const c of coins){
     const sq = Math.cos(c.spin);
@@ -1448,7 +1341,7 @@ function render(){
     }
     ctx.restore();
   }
- 
+
   // obstacles
   const obsPal = save.eq.theme==="theme_matrix"
     ? {b:"#00d957", d:"#008f38", ext:"#003d18", w:"#eaffea", k:"#003d18", l:"#7dffb0"}
@@ -1466,7 +1359,7 @@ function render(){
       drawMap(flyFrame? FLYER_B: FLYER_A, o.x, fy, {b:"#b06ae0", d:"#7a3aa8", ext:"#3d1c57", w:"#ffd24a", k:"#111", l:"#d0a0f0"});
     }
   }
- 
+
   // particles (behind dino half)
   for(const p of parts){
     ctx.globalAlpha = Math.max(0, p.life*2);
@@ -1474,7 +1367,7 @@ function render(){
     ctx.fillRect(p.x, p.y, p.s, p.s);
   }
   ctx.globalAlpha = 1;
- 
+
   // floating bonus texts
   ctx.font = "900 13px 'Courier New', monospace";
   ctx.textBaseline = "alphabetic";
@@ -1484,7 +1377,7 @@ function render(){
     ctx.fillText(f.txt, f.x, f.y);
   }
   ctx.globalAlpha = 1;
- 
+
   // dino
   const sk = skin();
   let pal = sk.pal;
@@ -1508,9 +1401,9 @@ function render(){
     // idle mascot on title behind panel
     drawMap(DINO_BASE.concat(LEGS_A), dino.x, GROUND_Y-(DINO_BASE.length+3)*PX, pal, PX, glow);
   }
- 
+
   ctx.restore(); // undo tilt/shake
- 
+
   // HUD (drawn straight, like a cabinet overlay)
   if(mode==="play" || mode==="pause"){
     ctx.font = "900 17px 'Courier New', monospace";
@@ -1540,7 +1433,7 @@ function render(){
     }
   }
 }
- 
+
 /* ---------------- records panel (daily / achievements / stats) ---------------- */
 let recTab = "daily";
 function openRecords(tab){
@@ -1558,7 +1451,7 @@ document.querySelectorAll(".rtab").forEach(b=>{
 $("btnDaily").onclick = ()=>openRecords("daily");
 $("btnAwards").onclick = ()=>openRecords("ach");
 $("btnCloseRec").onclick = ()=>{ sfx.click(); mode="title"; show("titlePanel"); refreshMetaUI(); };
- 
+
 function chLabel(c){ const tpl = CH_POOL.find(t=>t.id===c.id); return tpl ? tpl.lbl(c.goal) : "???"; }
 function buildRecords(){
   refreshMetaUI();
@@ -1614,7 +1507,7 @@ function buildRecords(){
     }
   }
 }
- 
+
 /* ---------------- loop ---------------- */
 function frame(now){
   const dt = Math.min(0.033, (now-last)/1000 || 0.016);
@@ -1633,7 +1526,3 @@ loadSave().then(()=>{
 </script>
 </body>
 </html>
- 
-
-Your previous message wasn't sent. You can try again.
-
